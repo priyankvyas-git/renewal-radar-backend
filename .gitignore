@@ -1,4 +1,8 @@
 node_modules/
 dist/
+.vs/
 .env*
+!.env.example
 tsconfig.tsbuildinfo
+obj/
+src/generated/
