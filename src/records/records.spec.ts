@@ -1,0 +1,330 @@
+import 'reflect-metadata';
+import { INestApplication } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
+import { after, before, test } from 'node:test';
+import { Pool } from 'pg';
+
+// Runs against a real PostgreSQL database. Accounts created here are removed afterwards.
+const databaseUrl = process.env.TEST_DATABASE_URL;
+if (!databaseUrl) throw new Error('Set TEST_DATABASE_URL to an empty test database before running the tests.');
+process.env.DATABASE_URL = databaseUrl;
+
+const PASSWORD = 'correct horse battery';
+const domain = `${randomUUID()}.example.com`;
+const input = { name: 'example.com', itemType: 'Domain', expiryDate: '2099-03-31', recipients: ['asha@example.com'] };
+let app: INestApplication;
+let db: Pool;
+let baseUrl: string;
+
+async function call(method: string, path: string, token?: string, body?: object) {
+  const response = await fetch(`${baseUrl}/api/${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) },
+    body: body && JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function signup(user: string) {
+  const { body } = await call('POST', 'auth/signup', undefined, {
+    projectName: `Project ${user}`, name: user, email: `${user}@${domain}`, password: PASSWORD,
+  });
+  return { token: body.token as string, userId: body.user.id as string, projectId: body.user.project.id as string };
+}
+
+before(async () => {
+  const { AppModule } = await import('../app.module');
+  const { configureApp } = await import('../configure-app');
+  app = await NestFactory.create(AppModule, { logger: ['error'] });
+  configureApp(app);
+  await app.listen(0, '127.0.0.1');
+  baseUrl = await app.getUrl();
+  db = new Pool({ connectionString: databaseUrl });
+});
+
+after(async () => {
+  await db?.query(`DELETE FROM projects WHERE id IN (SELECT project_id FROM users WHERE email LIKE $1)`, [`%@${domain}`]);
+  await db?.query(`DELETE FROM users WHERE email LIKE $1`, [`%@${domain}`]);
+  await db?.end();
+  await app?.close();
+});
+
+test('a project user can add a record, and it is listed by soonest expiry', async () => {
+  const { token, userId, projectId } = await signup('add');
+  const { status, body } = await call('POST', 'records', token, { ...input, name: ' example.com ', notes: ' Auto-renew off ' });
+  assert.equal(status, 201);
+  const { id, ...rest } = body;
+  assert.deepEqual(rest, {
+    ...input, notes: 'Auto-renew off', oneTimeReminderDate: null, isActive: true, lastManualReminderAt: null, history: [],
+  });
+
+  await call('POST', 'records', token, { ...input, name: 'Sooner', expiryDate: '2026-01-01' });
+  const list = await call('GET', 'records', token);
+  assert.deepEqual(list.body.map((r: { name: string }) => r.name), ['Sooner', 'example.com']);
+  const { rows: [row] } = await db.query(
+    `SELECT project_id, created_by, expiry_date::text FROM records WHERE id = $1`, [id],
+  );
+  assert.deepEqual(row, { project_id: projectId, created_by: userId, expiry_date: '2099-03-31' });
+});
+
+test('invalid records are refused', async () => {
+  const { token } = await signup('invalid');
+  const bad = [
+    { name: ' ' }, { name: 'x'.repeat(201) }, { itemType: '' }, { itemType: 'x'.repeat(81) }, { notes: 'x'.repeat(2001) },
+    { recipients: undefined }, { recipients: [] }, { recipients: ['nope'] }, { recipients: 'asha@example.com' },
+    { recipients: Array.from({ length: 11 }, (_, i) => `p${i}@example.com`) },
+    { oneTimeReminderDate: 'soon' }, { oneTimeReminderDate: '2020-01-01' }, { oneTimeReminderDate: input.expiryDate },
+    ...['', 'soon', '2027-02-30', '2027-13-01', '0227-03-31', '2027-03-31T10:00:00Z', null].map((expiryDate) => ({ expiryDate })),
+  ];
+  for (const change of bad) {
+    assert.equal((await call('POST', 'records', token, { ...input, ...change })).status, 400, JSON.stringify(change).slice(0, 60));
+  }
+  assert.equal((await call('POST', 'records', token, { ...input, expiryDate: '2028-02-29' })).status, 201);
+  assert.equal((await call('GET', 'records', token)).body.length, 1);
+});
+
+test('a new type is added once to the project, and stays private to it', async () => {
+  const a = await signup('types-a');
+  const b = await signup('types-b');
+  const add = (itemType: string) => call('POST', 'records', a.token, { ...input, itemType });
+  assert.equal((await add('domain')).body.itemType, 'Domain');
+  const results = await Promise.all([add('Licence %'), add('LICENCE %'), add('licence %')]);
+  assert.deepEqual(results.map((r) => r.status), [201, 201, 201]);
+  assert.equal(new Set(results.map((r) => r.body.itemType)).size, 1);
+
+  const own = (await call('GET', 'item-types', a.token)).body;
+  assert.equal(own.length, 4);
+  assert.ok(own.includes(results[0].body.itemType));
+  assert.deepEqual((await call('GET', 'item-types', b.token)).body, ['Domain', 'Server', 'SSL certificate']);
+});
+
+test('changing the expiry date keeps the previous one, and other changes do not add history', async () => {
+  const { token, userId } = await signup('renew');
+  const { id } = (await call('POST', 'records', token, { ...input, notes: 'Keep' })).body;
+  const renamed = await call('PATCH', `records/${id}`, token, { ...input, name: 'Renamed', itemType: 'Server' });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.body.itemType, 'Server');
+  assert.equal(renamed.body.notes, 'Keep');
+  assert.deepEqual(renamed.body.history, []);
+
+  await call('PATCH', `records/${id}`, token, { ...input, expiryDate: '2028-03-31' });
+  const { body } = await call('PATCH', `records/${id}`, token, { ...input, expiryDate: '2029-03-31', notes: '' });
+  assert.equal(body.expiryDate, '2029-03-31');
+  assert.equal(body.notes, null);
+  assert.deepEqual(
+    body.history.map((h: { previousExpiryDate: string; newExpiryDate: string }) => [h.previousExpiryDate, h.newExpiryDate]),
+    [['2028-03-31', '2029-03-31'], ['2099-03-31', '2028-03-31']],
+  );
+  const { rows } = await db.query(`SELECT DISTINCT created_by FROM expiry_history WHERE record_id = $1`, [id]);
+  assert.deepEqual(rows, [{ created_by: userId }]);
+  assert.equal((await call('PATCH', `records/${id}`, token, { ...input, expiryDate: 'soon' })).status, 400);
+});
+
+test('two changes at once leave an unbroken history', async () => {
+  const { token } = await signup('race');
+  const { id } = (await call('POST', 'records', token, input)).body;
+  await Promise.all(['2028-01-01', '2029-01-01'].map((expiryDate) => call('PATCH', `records/${id}`, token, { ...input, expiryDate })));
+  const { rows } = await db.query(`SELECT previous_expiry_date::text AS p FROM expiry_history WHERE record_id = $1`, [id]);
+  assert.equal(rows.length, 2);
+  assert.equal(rows.filter((r) => r.p === '2099-03-31').length, 1);
+});
+
+test('records of another project can be neither seen nor changed', async () => {
+  const owner = await signup('owner');
+  const other = await signup('other');
+  const { id } = (await call('POST', 'records', owner.token, input)).body;
+  assert.deepEqual((await call('GET', 'records', other.token)).body, []);
+  assert.equal((await call('GET', `records/${id}`, other.token)).status, 404);
+  assert.equal((await call('PATCH', `records/${id}`, other.token, { ...input, name: 'Hijacked' })).status, 404);
+  assert.equal((await call('GET', `records/${id}`, owner.token)).body.name, input.name);
+  assert.equal((await call('GET', 'records/not-a-uuid', owner.token)).status, 404);
+  // A project named in the request is ignored.
+  await call('POST', 'records', other.token, { ...input, projectId: owner.projectId });
+  assert.equal((await call('GET', 'records', owner.token)).body.length, 1);
+});
+
+test('visitors and the superadmin, who has no project, are refused', async () => {
+  const { hashPassword } = await import('../auth/password');
+  await db.query(`INSERT INTO users (name, email, password_hash, role) VALUES ('Admin', $1, $2, 'superadmin')`, [
+    `admin@${domain}`, await hashPassword(PASSWORD),
+  ]);
+  const { token } = (await call('POST', 'auth/login', undefined, { email: `admin@${domain}`, password: PASSWORD })).body;
+  const routes: [string, string, object?][] = [
+    ['GET', 'item-types'], ['GET', 'records'], ['POST', 'records', input],
+    ['GET', `records/${randomUUID()}`], ['PATCH', `records/${randomUUID()}`, input],
+    ['PATCH', `records/${randomUUID()}/status`, { isActive: false }],
+    ['POST', `records/${randomUUID()}/send-reminder`],
+  ];
+  for (const [method, path, body] of routes) {
+    assert.equal((await call(method, path, undefined, body)).status, 401, `${method} ${path}`);
+    assert.equal((await call(method, path, token, body)).status, 403, `${method} ${path}`);
+  }
+});
+
+test('deleting a project deletes its own types, records and history', async () => {
+  const { token, projectId } = await signup('deleted');
+  const { id } = (await call('POST', 'records', token, { ...input, itemType: 'Custom' })).body;
+  await call('PATCH', `records/${id}`, token, { ...input, itemType: 'Custom', expiryDate: '2028-01-01' });
+  await db.query(`DELETE FROM projects WHERE id = $1`, [projectId]);
+  assert.equal((await db.query(`SELECT 1 FROM records WHERE id = $1`, [id])).rows.length, 0);
+  assert.equal((await db.query(`SELECT 1 FROM expiry_history WHERE record_id = $1`, [id])).rows.length, 0);
+  assert.equal((await db.query(`SELECT 1 FROM item_types WHERE project_id = $1`, [projectId])).rows.length, 0);
+});
+
+test('each record has its own recipients, which can be changed', async () => {
+  const { token } = await signup('recipients');
+  const recipients = [' Ravi@Example.com', 'asha@example.com', 'ravi@example.com'];
+  const a = (await call('POST', 'records', token, { ...input, recipients })).body;
+  const b = (await call('POST', 'records', token, { ...input, recipients: ['other@example.com'] })).body;
+  assert.deepEqual(a.recipients, ['asha@example.com', 'ravi@example.com']);
+  const changed = await call('PATCH', `records/${a.id}`, token, { ...input, recipients: ['ravi@example.com', 'new@example.com'] });
+  assert.deepEqual(changed.body.recipients, ['new@example.com', 'ravi@example.com']);
+  assert.deepEqual((await call('GET', `records/${b.id}`, token)).body.recipients, ['other@example.com']);
+});
+
+test('a one-time reminder date can be set and cleared, and does not block other changes once it has passed', async () => {
+  const { token } = await signup('one-time');
+  const { id, ...added } = (await call('POST', 'records', token, { ...input, oneTimeReminderDate: '2099-02-10' })).body;
+  assert.equal(added.oneTimeReminderDate, '2099-02-10');
+  const save = (change: object) => call('PATCH', `records/${id}`, token, { ...input, ...change });
+  assert.equal((await save({ oneTimeReminderDate: '' })).body.oneTimeReminderDate, null);
+  await db.query(`UPDATE records SET one_time_reminder_date = '2020-01-01' WHERE id = $1`, [id]);
+  assert.equal((await save({ oneTimeReminderDate: '2020-01-01', name: 'Renamed' })).status, 200);
+  assert.equal((await save({ oneTimeReminderDate: '2020-01-02' })).status, 400);
+});
+
+test('a record can be made inactive and active again, only by its own project', async () => {
+  const { token, userId } = await signup('status');
+  const other = await signup('status-other');
+  const { id } = (await call('POST', 'records', token, { ...input, expiryDate: '2098-01-01' })).body;
+  await call('POST', 'records', token, { ...input, name: 'Later' });
+  const setStatus = (isActive: unknown, as = token) => call('PATCH', `records/${id}/status`, as, { isActive });
+  assert.equal((await setStatus(false, other.token)).status, 404);
+  for (const bad of ['false', null, undefined]) assert.equal((await setStatus(bad)).status, 400);
+  assert.equal((await call('GET', `records/${id}`, token)).body.isActive, true);
+
+  const stopped = await setStatus(false);
+  assert.deepEqual([stopped.status, stopped.body.isActive], [200, false]);
+  const { rows } = await db.query(`SELECT updated_by FROM records WHERE id = $1`, [id]);
+  assert.equal(rows[0].updated_by, userId);
+  // Still listed, after the active ones, and editing does not make it active.
+  const list = (await call('GET', 'records', token)).body;
+  assert.deepEqual(list.map((r: { name: string; isActive: boolean }) => [r.name, r.isActive]), [['Later', true], ['example.com', false]]);
+  assert.equal((await call('PATCH', `records/${id}`, token, input)).body.isActive, false);
+  const send = await call('POST', `records/${id}/send-reminder`, token);
+  assert.deepEqual([send.status, send.body.message], [400, 'This service is inactive. Make it active to send reminders.']);
+
+  assert.equal((await setStatus(true)).body.isActive, true);
+});
+
+test('a one-time reminder missed while inactive is dropped, but a future one is kept', async () => {
+  const { token } = await signup('status-one-time');
+  const { id } = (await call('POST', 'records', token, { ...input, oneTimeReminderDate: '2099-02-10' })).body;
+  const setStatus = (isActive: boolean) => call('PATCH', `records/${id}/status`, token, { isActive });
+  await setStatus(false);
+  assert.equal((await setStatus(true)).body.oneTimeReminderDate, '2099-02-10');
+  await db.query(`UPDATE records SET one_time_reminder_date = '2020-01-01' WHERE id = $1`, [id]);
+  assert.equal((await setStatus(true)).body.oneTimeReminderDate, '2020-01-01');
+  await setStatus(false);
+  assert.equal((await setStatus(true)).body.oneTimeReminderDate, null);
+});
+
+/** A minimal SMTP server that refuses `refused` and keeps the messages it accepts. */
+async function smtpServer(refused?: string) {
+  const messages: { to: string[]; data: string }[] = [];
+  const server = createServer((socket) => {
+    let to: string[] = [];
+    let data: string | null = null;
+    let buffer = '';
+    socket.write('220 test\r\n');
+    socket.on('error', () => {});
+    socket.on('data', (chunk) => {
+      buffer += chunk;
+      for (let end = buffer.indexOf('\r\n'); end >= 0; end = buffer.indexOf('\r\n')) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (data !== null) {
+          if (line !== '.') { data += `${line}\n`; continue; }
+          messages.push({ to, data });
+          [to, data] = [[], null];
+        } else if (line === 'DATA') {
+          data = '';
+          socket.write('354 go\r\n');
+          continue;
+        } else if (line.startsWith('RCPT')) {
+          const address = line.match(/<(.*)>/)![1];
+          if (address === refused) { socket.write('550 no such user\r\n'); continue; }
+          to.push(address);
+        }
+        socket.write('250 ok\r\n');
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { messages, server, url: `smtp://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+test('a reminder can be sent on demand to the record\'s own recipients, once a minute', async () => {
+  const { token } = await signup('send');
+  const other = await signup('send-other');
+  const recipients = ['asha@example.com', 'ravi@example.com'];
+  const { id } = (await call('POST', 'records', token, { ...input, recipients })).body;
+  const path = `records/${id}/send-reminder`;
+  const smtp = await smtpServer('refused@example.com');
+  try {
+    delete process.env.SMTP_URL;
+    const notSetUp = await call('POST', path, token);
+    assert.deepEqual([notSetUp.status, notSetUp.body.message], [503, 'Email sending is not set up yet.']);
+
+    process.env.SMTP_URL = smtp.url;
+    process.env.MAIL_FROM = 'Renewal Radar <reminders@example.com>';
+    assert.equal((await call('POST', path, other.token)).status, 404);
+    assert.equal(smtp.messages.length, 0);
+
+    // The earlier failure was not recorded as sent, so there is no wait before this one.
+    const results = await Promise.all([call('POST', path, token), call('POST', path, token)]);
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 429]);
+    assert.ok(results.find((r) => r.status === 200)!.body.lastManualReminderAt);
+    assert.equal(smtp.messages.length, 1);
+    assert.deepEqual(smtp.messages[0].to, recipients);
+    for (const text of ['Project send', 'example.com', '31 March 2099']) assert.ok(smtp.messages[0].data.includes(text), text);
+
+    const partial = (await call('POST', 'records', token, { ...input, recipients: ['asha@example.com', 'refused@example.com'] })).body;
+    const refused = await call('POST', `records/${partial.id}/send-reminder`, token);
+    assert.equal(refused.status, 503);
+    assert.ok(refused.body.message.includes('refused@example.com'));
+    // The other person did receive it, so an immediate retry must not email them again.
+    assert.ok((await call('GET', `records/${partial.id}`, token)).body.lastManualReminderAt);
+    assert.equal((await call('POST', `records/${partial.id}/send-reminder`, token)).status, 429);
+    assert.equal(smtp.messages.length, 2);
+
+    const allRefused = (await call('POST', 'records', token, { ...input, recipients: ['refused@example.com'] })).body;
+    assert.equal((await call('POST', `records/${allRefused.id}/send-reminder`, token)).status, 503);
+    assert.equal((await call('GET', `records/${allRefused.id}`, token)).body.lastManualReminderAt, null);
+
+    // Added before recipients existed.
+    await db.query(`DELETE FROM record_recipients WHERE record_id = $1`, [partial.id]);
+    assert.equal((await call('POST', `records/${partial.id}/send-reminder`, token)).status, 400);
+  } finally {
+    smtp.server.close();
+  }
+});
+
+test('a project starts with default reminder days and can change only its own', async () => {
+  const a = await signup('days-a');
+  const b = await signup('days-b');
+  const defaults = { daysBefore: [15, 7, 1], remindAfterExpiry: false };
+  assert.deepEqual((await call('GET', 'reminder-settings', a.token)).body, defaults);
+  const saved = await call('PATCH', 'reminder-settings', a.token, { daysBefore: [3, 30, 3], remindAfterExpiry: true });
+  assert.deepEqual([saved.status, saved.body], [200, { daysBefore: [30, 3], remindAfterExpiry: true }]);
+  assert.deepEqual((await call('GET', 'reminder-settings', b.token)).body, defaults);
+  for (const daysBefore of [[], [0], [366], [1.5], [null], 'x', undefined]) {
+    const { status } = await call('PATCH', 'reminder-settings', a.token, { daysBefore, remindAfterExpiry: false });
+    assert.equal(status, 400, JSON.stringify(daysBefore));
+  }
+  assert.equal((await call('GET', 'reminder-settings')).status, 401);
+});

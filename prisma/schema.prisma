@@ -12,10 +12,15 @@ datasource db {
 
 /// A project account: an isolated workspace that owns its own records.
 model Project {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  name      String   @db.VarChar(120)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  users     User[]
+  id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name              String        @db.VarChar(120)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Sends a reminder every day after expiry when true.
+  remindAfterExpiry Boolean       @default(false) @map("remind_after_expiry")
+  users             User[]
+  itemTypes         ItemType[]
+  records           Record[]
+  reminderDays      ReminderDay[]
 
   @@map("projects")
 }
@@ -36,6 +41,19 @@ model User {
   project      Project?  @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   sessions     Session[]
 
+  itemTypesCreated     ItemType[]        @relation("ItemTypeCreatedBy")
+  itemTypesUpdated     ItemType[]        @relation("ItemTypeUpdatedBy")
+  recordsCreated       Record[]          @relation("RecordCreatedBy")
+  recordsUpdated       Record[]          @relation("RecordUpdatedBy")
+  expiryHistoryCreated ExpiryHistory[]   @relation("ExpiryHistoryCreatedBy")
+  expiryHistoryUpdated ExpiryHistory[]   @relation("ExpiryHistoryUpdatedBy")
+  reminderDaysCreated  ReminderDay[]     @relation("ReminderDayCreatedBy")
+  reminderDaysUpdated  ReminderDay[]     @relation("ReminderDayUpdatedBy")
+  recipientsCreated    RecordRecipient[] @relation("RecordRecipientCreatedBy")
+  recipientsUpdated    RecordRecipient[] @relation("RecordRecipientUpdatedBy")
+  reminderLogsCreated  ReminderLog[]     @relation("ReminderLogCreatedBy")
+  reminderLogsUpdated  ReminderLog[]     @relation("ReminderLogUpdatedBy")
+
   @@index([projectId])
   @@map("users")
 }
@@ -50,4 +68,139 @@ model Session {
 
   @@index([userId])
   @@map("sessions")
+}
+
+/// The migration also makes names unique, ignoring case, among built-in types and within each project.
+model ItemType {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Null for a built-in type shared by all projects.
+  projectId String?  @map("project_id") @db.Uuid
+  name      String   @db.VarChar(80)
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  records   Record[]
+
+  isActive  Boolean  @default(true) @map("is_active")
+  createdBy String?  @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  creator   User?    @relation("ItemTypeCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  updater   User?    @relation("ItemTypeUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@map("item_types")
+}
+
+/// Something that expires, such as a domain. Must never hold passwords or credentials.
+model Record {
+  id                   String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  projectId            String            @map("project_id") @db.Uuid
+  itemTypeId           String            @map("item_type_id") @db.Uuid
+  name                 String            @db.VarChar(200)
+  expiryDate           DateTime          @map("expiry_date") @db.Date
+  notes                String?
+  project              Project           @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  itemType             ItemType          @relation(fields: [itemTypeId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  history              ExpiryHistory[]
+  recipients           RecordRecipient[]
+  reminderLogs         ReminderLog[]
+  /// An extra reminder, sent once on this date and then cleared. The migration checks that it is before expiry.
+  oneTimeReminderDate  DateTime?         @map("one_time_reminder_date") @db.Date
+  /// When someone last used "Send now".
+  lastManualReminderAt DateTime?         @map("last_manual_reminder_at") @db.Timestamptz(6)
+
+  isActive  Boolean  @default(true) @map("is_active")
+  createdBy String?  @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  creator   User?    @relation("RecordCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  updater   User?    @relation("RecordUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([projectId, expiryDate])
+  @@index([itemTypeId])
+  @@map("records")
+}
+
+/// One row each time a record's expiry date changes.
+model ExpiryHistory {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  recordId           String   @map("record_id") @db.Uuid
+  previousExpiryDate DateTime @map("previous_expiry_date") @db.Date
+  newExpiryDate      DateTime @map("new_expiry_date") @db.Date
+  record             Record   @relation(fields: [recordId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  isActive  Boolean  @default(true) @map("is_active")
+  createdBy String?  @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  creator   User?    @relation("ExpiryHistoryCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  updater   User?    @relation("ExpiryHistoryUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([recordId])
+  @@map("expiry_history")
+}
+
+/// A project's default reminders, one row per number of days before expiry.
+model ReminderDay {
+  projectId  String  @map("project_id") @db.Uuid
+  daysBefore Int     @map("days_before") @db.SmallInt
+  project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  isActive  Boolean  @default(true) @map("is_active")
+  createdBy String?  @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  creator   User?    @relation("ReminderDayCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  updater   User?    @relation("ReminderDayUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@id([projectId, daysBefore])
+  @@map("reminder_days")
+}
+
+/// The people who receive a record's reminders.
+model RecordRecipient {
+  recordId String @map("record_id") @db.Uuid
+  /// Always stored in lower case.
+  email    String @db.VarChar(254)
+  record   Record @relation(fields: [recordId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  isActive  Boolean  @default(true) @map("is_active")
+  createdBy String?  @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  creator   User?    @relation("RecordRecipientCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  updater   User?    @relation("RecordRecipientUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@id([recordId, email])
+  @@map("record_recipients")
+}
+
+/// One scheduled reminder email. The unique rule is what prevents duplicates.
+model ReminderLog {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  recordId       String    @map("record_id") @db.Uuid
+  recipientEmail String    @map("recipient_email") @db.VarChar(254)
+  /// The day the reminder was due.
+  reminderDate   DateTime  @map("reminder_date") @db.Date
+  expiryDate     DateTime  @map("expiry_date") @db.Date
+  /// `pending`, `sent` or `failed`.
+  status         String    @db.VarChar(20)
+  attempts       Int       @default(1) @db.SmallInt
+  error          String?
+  sentAt         DateTime? @map("sent_at") @db.Timestamptz(6)
+  record         Record    @relation(fields: [recordId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  isActive  Boolean  @default(true) @map("is_active")
+  createdBy String?  @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  creator   User?    @relation("ReminderLogCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  updater   User?    @relation("ReminderLogUpdatedBy", fields: [updatedBy], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([recordId, recipientEmail, reminderDate])
+  @@map("reminder_logs")
 }

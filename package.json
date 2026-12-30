@@ -6,6 +6,8 @@
     "dev": "prisma generate && prisma migrate deploy && nest start --watch",
     "build": "prisma generate && nest build",
     "start": "prisma migrate deploy && node dist/main.js",
+    "worker": "npm run build && prisma migrate deploy && node dist/worker.js",
+    "start:worker": "node dist/worker.js",
     "migrate:dev": "prisma migrate dev && prisma generate",
     "create-superadmin": "npm run build && prisma migrate deploy && node --env-file=.env dist/create-superadmin.js",
     "test": "npm run build && prisma migrate deploy --config prisma.test.config.ts && node --env-file-if-exists=.env --test --test-concurrency=1 \"dist/**/*.spec.js\""
@@ -20,6 +22,7 @@
     "@prisma/client": "^7.10.1",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
+    "nodemailer": "^11.4.1",
     "prisma": "^7.10.1",
     "reflect-metadata": "latest",
     "rxjs": "latest"
@@ -28,6 +31,7 @@
     "@nestjs/cli": "latest",
     "@types/express": "latest",
     "@types/node": "latest",
+    "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.1",
     "typescript": "^6.0.3"

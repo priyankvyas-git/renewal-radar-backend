@@ -4,6 +4,8 @@ import { AuthModule } from './auth/auth.module';
 import { DatabaseModule } from './database/database.module';
 import { HealthController } from './health.controller';
 import { ProjectsModule } from './projects/projects.module';
+import { RecordsModule } from './records/records.module';
+import { RemindersModule } from './reminders/reminders.module';
 
 @Module({
   imports: [
@@ -11,6 +13,8 @@ import { ProjectsModule } from './projects/projects.module';
     DatabaseModule,
     AuthModule,
     ProjectsModule,
+    RecordsModule,
+    RemindersModule,
   ],
   controllers: [HealthController],
 })

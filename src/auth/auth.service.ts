@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
 import { isUniqueViolation } from '../database/unique-violation';
 import type { Prisma } from '../generated/prisma/client';
+import { DEFAULT_REMINDER_DAYS } from '../reminders/default-reminder-days';
 import { accountUserSelect, type AccountUser, type UserRole } from '../users/account-user';
 import { LoginDto } from './dto/login.dto';
 import { SignupDto } from './dto/signup.dto';
@@ -68,7 +69,12 @@ export class AuthService {
             email: dto.email,
             passwordHash,
             role: 'project_user',
-            project: { create: { name: dto.projectName } },
+            project: {
+              create: {
+                name: dto.projectName,
+                reminderDays: { create: DEFAULT_REMINDER_DAYS.map((daysBefore) => ({ daysBefore })) },
+              },
+            },
           },
           select: accountUserSelect,
         });
