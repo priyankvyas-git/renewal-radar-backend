@@ -118,3 +118,33 @@ test('repeated login attempts on one email are blocked, even when sent in parall
   assert.equal(statuses.filter((s) => s === 401).length, 10);
   assert.equal(statuses.filter((s) => s === 429).length, 2);
 });
+
+test('changing the password needs the current one, and ends only the other sessions', async () => {
+  const email = `change@${domain}`;
+  const newPassword = 'a different password';
+  const current = (await signup('change')).body.token;
+  const other = (await call('POST', 'login', { email, password: PASSWORD })).body.token;
+  const change = (body: object, token?: string) => call('POST', 'change-password', body, token);
+
+  assert.equal((await change({ currentPassword: PASSWORD, newPassword })).status, 401);
+  assert.equal((await change({ currentPassword: 'wrong password', newPassword }, current)).status, 400);
+  assert.equal((await change({ currentPassword: PASSWORD, newPassword: 'short' }, current)).status, 400);
+  assert.equal((await call('GET', 'me', undefined, other)).status, 200);
+
+  const changed = await change({ currentPassword: PASSWORD, newPassword }, current);
+  assert.equal(changed.status, 200);
+  assert.equal(changed.body.email, email);
+  assert.equal((await call('GET', 'me', undefined, current)).status, 200);
+  assert.equal((await call('GET', 'me', undefined, other)).status, 401);
+  assert.equal((await call('POST', 'login', { email, password: PASSWORD })).status, 401);
+  assert.equal((await call('POST', 'login', { email, password: newPassword })).status, 200);
+});
+
+test('guessing the current password is blocked without blocking logins', async () => {
+  const { token } = (await signup('guess')).body;
+  const guess = () => call('POST', 'change-password', { currentPassword: 'guess', newPassword: PASSWORD }, token);
+  const statuses = (await Promise.all(Array.from({ length: 12 }, guess))).map((r) => r.status);
+  assert.equal(statuses.filter((s) => s === 400).length, 10);
+  assert.equal(statuses.filter((s) => s === 429).length, 2);
+  assert.equal((await call('POST', 'login', { email: `guess@${domain}`, password: PASSWORD })).status, 200);
+});

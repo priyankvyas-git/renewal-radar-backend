@@ -1,10 +1,11 @@
-import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
 import { isUniqueViolation } from '../database/unique-violation';
 import type { Prisma } from '../generated/prisma/client';
 import { DEFAULT_REMINDER_DAYS } from '../reminders/default-reminder-days';
 import { accountUserSelect, type AccountUser, type UserRole } from '../users/account-user';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { SignupDto } from './dto/signup.dto';
 import { LoginThrottle } from './login-throttle';
@@ -103,6 +104,28 @@ export class AuthService {
 
   async logout(token: string): Promise<void> {
     await this.prisma.session.deleteMany({ where: { tokenHash: hashToken(token) } });
+  }
+
+  /** Keeps the session that made the change, and logs the user out everywhere else. */
+  async changePassword(user: AccountUser, token: string, dto: ChangePasswordDto): Promise<AccountView> {
+    // Counted apart from logins, so that mistakes here don't block logging in.
+    const attempts = `change-password:${user.id}`;
+    this.throttle.registerAttempt(attempts);
+    const { passwordHash } = await this.prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+      select: { passwordHash: true },
+    });
+    // Not a 401, which would mean that the session has ended.
+    if (!(await verifyPassword(dto.currentPassword, passwordHash))) {
+      throw new BadRequestException('Your current password is incorrect.');
+    }
+    this.throttle.reset(attempts);
+    const newHash = await hashPassword(dto.newPassword);
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: user.id }, data: { passwordHash: newHash } }),
+      this.prisma.session.deleteMany({ where: { userId: user.id, tokenHash: { not: hashToken(token) } } }),
+    ]);
+    return toAccountView(user);
   }
 
   async findUserByToken(token: string): Promise<AccountUser | null> {

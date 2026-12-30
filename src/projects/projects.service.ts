@@ -4,6 +4,13 @@ import { SignupDto } from '../auth/dto/signup.dto';
 import { PrismaService } from '../database/prisma.service';
 import { isUniqueViolation } from '../database/unique-violation';
 import type { Prisma } from '../generated/prisma/client';
+import { UpdateReminderSettingsDto } from '../reminders/dto/update-reminder-settings.dto';
+import {
+  RemindersService,
+  reminderSettingsSelect,
+  toReminderSettingsView,
+  type ReminderSettingsView,
+} from '../reminders/reminders.service';
 import { UpdateProjectUserDto } from './dto/update-project-user.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 
@@ -12,14 +19,16 @@ export interface ProjectView {
   name: string;
   createdAt: string;
   users: { id: string; name: string; email: string }[];
+  reminderSettings: ReminderSettingsView;
 }
 
-/** Loads a project with its accounts, oldest first. Leaves out the password hashes. */
+/** Loads a project with its reminder settings and its accounts, oldest first. Leaves out the password hashes. */
 const projectSelect = {
   id: true,
   name: true,
   createdAt: true,
   users: { select: { id: true, name: true, email: true }, orderBy: { createdAt: 'asc' } },
+  ...reminderSettingsSelect,
 } satisfies Prisma.ProjectSelect;
 
 function toProjectView(project: Prisma.ProjectGetPayload<{ select: typeof projectSelect }>): ProjectView {
@@ -28,6 +37,7 @@ function toProjectView(project: Prisma.ProjectGetPayload<{ select: typeof projec
     name: project.name,
     createdAt: project.createdAt.toISOString(),
     users: project.users,
+    reminderSettings: toReminderSettingsView(project),
   };
 }
 
@@ -36,6 +46,7 @@ export class ProjectsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auth: AuthService,
+    private readonly reminders: RemindersService,
   ) {}
 
   /** Same result as a self-registration, but without logging anyone in. */
@@ -61,6 +72,12 @@ export class ProjectsService {
 
   async update(id: string, { name }: UpdateProjectDto): Promise<ProjectView> {
     await this.prisma.project.updateMany({ where: { id }, data: { name } });
+    return this.get(id);
+  }
+
+  async updateReminderSettings(id: string, adminId: string, dto: UpdateReminderSettingsDto): Promise<ProjectView> {
+    await this.get(id);
+    await this.reminders.update(id, adminId, dto);
     return this.get(id);
   }
 
