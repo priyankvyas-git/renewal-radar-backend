@@ -22,6 +22,12 @@ export class RecordsController {
     return this.records.listItemTypes(user.project.id);
   }
 
+  /** The latest things that happened to the project's records, newest first. */
+  @Get('activity')
+  activity(@Req() { user }: ProjectUserRequest) {
+    return this.records.activity(user.project.id);
+  }
+
   @Get('records')
   list(@Req() { user }: ProjectUserRequest) {
     return this.records.list(user.project.id);

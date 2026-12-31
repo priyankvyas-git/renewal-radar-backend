@@ -73,6 +73,7 @@ test('project users and visitors are refused on every route, even for their own 
   const { token, projectId, userId } = await signup('outsider');
   const routes: [string, string, object?][] = [
     ['GET', 'projects'],
+    ['GET', 'projects/overview'],
     ['POST', 'projects', { projectName: 'Hijacked', name: 'Hijacked', email: `hijacked@${domain}`, password: PASSWORD }],
     ['GET', `projects/${projectId}`],
     ['PATCH', `projects/${projectId}`, { name: 'Hijacked' }],
@@ -84,6 +85,54 @@ test('project users and visitors are refused on every route, even for their own 
     assert.equal((await call(method, path, undefined, body)).status, 401, `${method} ${path}`);
   }
   assert.equal((await call('GET', `projects/${projectId}`, admin.token)).body.name, 'Project outsider');
+});
+
+test('the overview adds up every project, and lists what expires soonest and what happened last', async () => {
+  const overview = async () => (await call('GET', 'projects/overview', admin.token)).body;
+  const before = await overview();
+  const a = await signup('overview-a');
+  const b = await signup('overview-b');
+  const today = Date.now() + 5.5 * 60 * 60 * 1000;
+  const day = (days: number) => new Date(today + days * 86_400_000).toISOString().slice(0, 10);
+  const add = async (token: string, name: string, expiryDate: string) =>
+    (await call('POST', 'records', token, { name, itemType: 'Domain', expiryDate, recipients: ['asha@example.com'] })).body.id;
+  const oldest = await add(a.token, 'Oldest', '2000-01-01');
+  await add(b.token, 'Next', '2000-01-02');
+  for (const days of [0, 30, 31]) await add(b.token, `In ${days}`, day(days));
+  const inactive = await add(b.token, 'Inactive', '2000-01-01');
+  await call('PATCH', `records/${inactive}/status`, b.token, { isActive: false });
+  for (const [email, at] of [['new@example.com', '2098-01-01T00:00:00Z'], ['old@example.com', '2001-01-01T00:00:00Z']]) {
+    await db.query(
+      `INSERT INTO reminder_logs (record_id, recipient_email, reminder_date, expiry_date, status, updated_at)
+       VALUES ($1, $2, $3::timestamptz::date, '2000-01-01', 'failed', $3::timestamptz)`, [oldest, email, at],
+    );
+  }
+
+  const [year, month] = day(0).split('-').map(Number);
+  const firstOf = (offset: number) => new Date(Date.UTC(year, month - 1 + offset, 1)).toISOString().slice(0, 10);
+  await add(b.token, 'Last month shown', firstOf(5));
+  await add(b.token, 'Not shown', firstOf(6));
+
+  const body = await overview();
+  const months = (view: typeof body) => new Map<string, number>(view.expiryMonths.map((m: { month: string; count: number }) => [m.month, m.count]));
+  const addedIn = (key: string) => (months(body).get(key) ?? 0) - (months(before).get(key) ?? 0);
+  assert.equal([...months(body).keys()].reduce((sum, key) => sum + addedIn(key), 0), 4);
+  assert.equal(addedIn(firstOf(5).slice(0, 7)), 1);
+  assert.equal(months(body).has(firstOf(6).slice(0, 7)), false);
+  const added = (key: string) => body[key] - before[key];
+  assert.deepEqual(
+    ['projects', 'users', 'records', 'expired', 'expiringSoon', 'failedReminders'].map(added), [2, 2, 8, 2, 2, 1],
+  );
+  assert.deepEqual(body.attention.slice(0, 2), [
+    { id: oldest, name: 'Oldest', itemType: 'Domain', expiryDate: '2000-01-01', projectId: a.projectId, projectName: 'Project overview-a' },
+    { ...body.attention[1], name: 'Next', projectName: 'Project overview-b' },
+  ]);
+  assert.ok(body.attention.length <= 6);
+  assert.deepEqual(body.activity[0], {
+    type: 'reminder_failed', recordId: oldest, recordName: 'Oldest', at: '2098-01-01T00:00:00.000Z',
+    newExpiryDate: null, recipients: ['new@example.com'], projectId: a.projectId, projectName: 'Project overview-a',
+  });
+  assert.equal(body.activity[1].projectName, 'Project overview-b');
 });
 
 test('the superadmin can create a project whose account can log in', async () => {

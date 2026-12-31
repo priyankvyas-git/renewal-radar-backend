@@ -23,6 +23,12 @@ export class ProjectsController {
     return this.projects.list();
   }
 
+  /** Totals and the latest updates across every project. Must stay above `:id`, which would match it too. */
+  @Get('overview')
+  overview() {
+    return this.projects.overview();
+  }
+
   @Post()
   create(@Body() dto: SignupDto) {
     return this.projects.create(dto);

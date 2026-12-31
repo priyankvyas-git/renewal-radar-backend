@@ -4,6 +4,8 @@ import { SignupDto } from '../auth/dto/signup.dto';
 import { PrismaService } from '../database/prisma.service';
 import { isUniqueViolation } from '../database/unique-violation';
 import type { Prisma } from '../generated/prisma/client';
+import { findActivity, type ProjectActivityView } from '../records/activity';
+import { indiaTime } from '../reminders/india-time';
 import { UpdateReminderSettingsDto } from '../reminders/dto/update-reminder-settings.dto';
 import {
   RemindersService,
@@ -21,6 +23,35 @@ export interface ProjectView {
   users: { id: string; name: string; email: string }[];
   reminderSettings: ReminderSettingsView;
 }
+
+export interface OverviewView {
+  projects: number;
+  users: number;
+  records: number;
+  /** Inactive records are not counted as expired or expiring. */
+  expired: number;
+  expiringSoon: number;
+  /** Reminder emails from the last 7 days that have not been delivered. */
+  failedReminders: number;
+  /** Active records expiring from today, by month such as "2027-03". Six months from this one; empty months are left out. */
+  expiryMonths: { month: string; count: number }[];
+  /** Expired and expiring records, soonest first. Only the first few. */
+  attention: {
+    id: string;
+    name: string;
+    itemType: string;
+    expiryDate: string;
+    projectId: string;
+    projectName: string;
+  }[];
+  activity: ProjectActivityView[];
+}
+
+/** The web app shows the same number in its text. */
+const SOON_DAYS = 30;
+const ATTENTION_LIMIT = 6;
+const CHART_MONTHS = 6;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Loads a project with its reminder settings and its accounts, oldest first. Leaves out the password hashes. */
 const projectSelect = {
@@ -62,6 +93,59 @@ export class ProjectsService {
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     });
     return projects.map(toProjectView);
+  }
+
+  async overview(): Promise<OverviewView> {
+    const now = new Date();
+    const today = new Date(`${indiaTime(now).date}T00:00:00Z`);
+    const soon = new Date(today.getTime() + SOON_DAYS * DAY_MS);
+    const chartEnd = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + CHART_MONTHS, 1));
+    const [projects, users, records, expired, expiringSoon, failedReminders, expiryMonths, attention, activity] = await Promise.all([
+      this.prisma.project.count(),
+      this.prisma.user.count({ where: { projectId: { not: null } } }),
+      this.prisma.record.count(),
+      this.prisma.record.count({ where: { isActive: true, expiryDate: { lt: today } } }),
+      this.prisma.record.count({ where: { isActive: true, expiryDate: { gte: today, lte: soon } } }),
+      this.prisma.reminderLog.count({
+        where: { status: 'failed', updatedAt: { gte: new Date(now.getTime() - 7 * DAY_MS) } },
+      }),
+      this.prisma.$queryRaw<OverviewView['expiryMonths']>`
+        SELECT to_char(expiry_date, 'YYYY-MM') AS month, count(*)::int AS count
+        FROM records
+        WHERE is_active AND expiry_date >= ${today.toISOString()}::date AND expiry_date < ${chartEnd.toISOString()}::date
+        GROUP BY 1 ORDER BY 1`,
+      this.prisma.record.findMany({
+        where: { isActive: true, expiryDate: { lte: soon } },
+        select: {
+          id: true,
+          name: true,
+          expiryDate: true,
+          itemType: { select: { name: true } },
+          project: { select: { id: true, name: true } },
+        },
+        orderBy: [{ expiryDate: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+        take: ATTENTION_LIMIT,
+      }),
+      findActivity(this.prisma, null),
+    ]);
+    return {
+      projects,
+      users,
+      records,
+      expired,
+      expiringSoon,
+      failedReminders,
+      expiryMonths,
+      attention: attention.map(({ id, name, expiryDate, itemType, project }) => ({
+        id,
+        name,
+        itemType: itemType.name,
+        expiryDate: expiryDate.toISOString().slice(0, 10),
+        projectId: project.id,
+        projectName: project.name,
+      })),
+      activity,
+    };
   }
 
   async get(id: string): Promise<ProjectView> {

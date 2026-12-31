@@ -154,7 +154,7 @@ test('visitors and the superadmin, who has no project, are refused', async () =>
   ]);
   const { token } = (await call('POST', 'auth/login', undefined, { email: `admin@${domain}`, password: PASSWORD })).body;
   const routes: [string, string, object?][] = [
-    ['GET', 'item-types'], ['GET', 'records'], ['POST', 'records', input],
+    ['GET', 'item-types'], ['GET', 'activity'], ['GET', 'records'], ['POST', 'records', input],
     ['GET', `records/${randomUUID()}`], ['PATCH', `records/${randomUUID()}`, input],
     ['PATCH', `records/${randomUUID()}/status`, { isActive: false }],
     ['POST', `records/${randomUUID()}/send-reminder`],
@@ -231,6 +231,46 @@ test('a one-time reminder missed while inactive is dropped, but a future one is 
   assert.equal((await setStatus(true)).body.oneTimeReminderDate, '2020-01-01');
   await setStatus(false);
   assert.equal((await setStatus(true)).body.oneTimeReminderDate, null);
+});
+
+test('activity lists the latest changes and reminders of the project only, newest first', async () => {
+  const { token } = await signup('activity');
+  const other = await signup('activity-other');
+  assert.deepEqual((await call('GET', 'activity', token)).body, []);
+  const { id } = (await call('POST', 'records', token, input)).body;
+  await call('PATCH', `records/${id}`, token, { ...input, expiryDate: '2098-03-31' });
+  for (const [email, date, status, at] of [
+    ['b@example.com', '2098-01-01', 'sent', '2098-01-01T10:00:00Z'],
+    ['a@example.com', '2098-01-01', 'sent', '2098-01-01T10:00:01Z'],
+    ['c@example.com', '2098-01-01', 'failed', '2098-01-01T10:00:02Z'],
+    ['a@example.com', '2098-01-02', 'pending', '2098-01-02T10:00:00Z'],
+  ]) {
+    await db.query(
+      `INSERT INTO reminder_logs (record_id, recipient_email, reminder_date, expiry_date, status, sent_at, updated_at)
+       VALUES ($1, $2, $3, '2098-03-31', $4, $5, $6)`,
+      [id, email, date, status, status === 'sent' ? at : null, at],
+    );
+  }
+  await db.query(`UPDATE records SET last_manual_reminder_at = '2097-01-01T00:00:00Z' WHERE id = $1`, [id]);
+
+  const { status, body } = await call('GET', 'activity', token);
+  assert.equal(status, 200);
+  const none = { newExpiryDate: null, recipients: null };
+  assert.deepEqual(
+    body.map(({ at: _at, recordId: _id, recordName: _name, ...rest }: Record<string, unknown>) => rest),
+    [
+      { ...none, type: 'reminder_failed', recipients: ['c@example.com'] },
+      { ...none, type: 'reminder_sent', recipients: ['a@example.com', 'b@example.com'] },
+      { ...none, type: 'reminder_sent' },
+      { ...none, type: 'expiry_changed', newExpiryDate: '2098-03-31' },
+      { ...none, type: 'added' },
+    ],
+  );
+  assert.deepEqual([body[1].at, body[1].recordId, body[1].recordName], ['2098-01-01T10:00:01.000Z', id, input.name]);
+  assert.deepEqual((await call('GET', 'activity', other.token)).body, []);
+
+  for (let i = 0; i < 5; i++) await call('POST', 'records', token, input);
+  assert.equal((await call('GET', 'activity', token)).body.length, 8);
 });
 
 /** A minimal SMTP server that refuses `refused` and keeps the messages it accepts. */

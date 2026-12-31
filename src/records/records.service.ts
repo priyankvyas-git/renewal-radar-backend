@@ -4,6 +4,7 @@ import type { Prisma } from '../generated/prisma/client';
 import { MailService, PartialDeliveryException } from '../mail/mail.service';
 import { indiaTime } from '../reminders/india-time';
 import { reminderEmail } from '../reminders/reminder-email';
+import { findActivity, type ActivityView } from './activity';
 import { SaveRecordDto } from './dto/save-record.dto';
 
 /** Dates are plain calendar dates, such as "2027-03-31". */
@@ -92,6 +93,12 @@ export class RecordsService {
       orderBy: [{ isActive: 'desc' }, { expiryDate: 'asc' }, { name: 'asc' }, { id: 'asc' }],
     });
     return records.map(toRecordView);
+  }
+
+  /** The latest things that happened to the project's records, newest first. */
+  async activity(projectId: string): Promise<ActivityView[]> {
+    const rows = await findActivity(this.prisma, projectId);
+    return rows.map(({ projectId: _id, projectName: _name, ...activity }) => activity);
   }
 
   async get(projectId: string, id: string): Promise<RecordDetailView> {
