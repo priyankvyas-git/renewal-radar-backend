@@ -14,6 +14,10 @@ interface DueReminder {
   name: string;
   itemType: string;
   projectName: string;
+  provider: string | null;
+  responsibleEmail: string | null;
+  autoRenew: boolean;
+  renewalUrl: string | null;
   expiryDate: string;
   email: string;
   reminderDate: string;
@@ -66,6 +70,7 @@ export class ReminderSender {
     const retryBefore = new Date(now.getTime() - RETRY_WAIT_MS).toISOString();
     return this.prisma.$queryRaw<DueReminder[]>`
       SELECT r.id AS "recordId", r.name, t.name AS "itemType", p.name AS "projectName",
+        r.provider, r.responsible_email AS "responsibleEmail", r.auto_renew AS "autoRenew", r.renewal_url AS "renewalUrl",
         r.expiry_date::text AS "expiryDate", rr.email, due.reminder_date::text AS "reminderDate"
       FROM records r
       JOIN projects p ON p.id = r.project_id
@@ -77,8 +82,8 @@ export class ReminderSender {
           OR (p.reminder_time <= ${time}::time AND (
             (r.expiry_date < ${today}::date AND p.remind_after_expiry)
             OR EXISTS (
-              SELECT 1 FROM reminder_days d
-              WHERE d.project_id = p.id AND d.is_active AND d.days_before = r.expiry_date - ${today}::date
+              SELECT 1 FROM record_reminder_days d
+              WHERE d.record_id = r.id AND d.is_active AND d.days_before = r.expiry_date - ${today}::date
             )
           ))
         UNION

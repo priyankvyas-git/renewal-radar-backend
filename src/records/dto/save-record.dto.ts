@@ -1,18 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsEmail, IsOptional, IsString, Length, MaxLength, ValidateBy } from 'class-validator';
-import { Trim } from '../../auth/dto/transforms';
-
-/** A real calendar date from 2000 to 2099, which catches typing mistakes such as the year 0226. */
-function isCalendarDate(value: unknown): boolean {
-  if (typeof value !== 'string' || !/^20\d\d-\d\d-\d\d$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00Z`);
-  // An impossible date such as 30 February is either invalid or rolls over to another day.
-  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
-}
-
-const IsCalendarDate = (message: string) =>
-  ValidateBy({ name: 'isCalendarDate', validator: { validate: isCalendarDate, defaultMessage: () => message } });
+import {
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEmail, IsOptional, IsString, IsUrl, Length, MaxLength,
+  ValidateIf,
+} from 'class-validator';
+import { NormalizeEmail, Trim } from '../../auth/dto/transforms';
+import { IsReminderDays } from '../../reminders/dto/reminder-days';
+import { EmptyToNull, IsCalendarDate, IsRupees } from './fields';
 
 /** Used both to add a record and to change one. */
 export class SaveRecordDto {
@@ -38,7 +32,7 @@ export class SaveRecordDto {
   expiryDate: string;
 
   @ApiProperty({ required: false, nullable: true, type: String, maxLength: 2000, description: 'Empty clears the notes.' })
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() || null : value))
+  @EmptyToNull()
   @IsOptional()
   @IsString()
   @MaxLength(2000, { message: 'Notes must be 2000 characters or fewer.' })
@@ -58,6 +52,15 @@ export class SaveRecordDto {
   recipients: string[];
 
   @ApiProperty({
+    required: false, example: [15, 7, 1], type: [Number],
+    description: 'Days before expiry to send reminders. Required for a new record. If left out of a change, they stay as they are.',
+  })
+  // Unlike IsOptional, this refuses null.
+  @ValidateIf((_, value) => value !== undefined)
+  @IsReminderDays()
+  daysBefore?: number[];
+
+  @ApiProperty({
     required: false,
     nullable: true,
     type: String,
@@ -65,8 +68,53 @@ export class SaveRecordDto {
     example: '2027-02-10',
     description: 'An extra reminder, sent once on this date. Must be before the expiry date. Empty clears it.',
   })
-  @Transform(({ value }) => (value === '' ? null : value))
+  @EmptyToNull()
   @IsOptional()
   @IsCalendarDate('Enter a valid date for the other reminder.')
   oneTimeReminderDate?: string | null;
+
+  @ApiProperty({ required: false, nullable: true, type: String, example: "Let's Encrypt", maxLength: 120 })
+  @EmptyToNull()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120, { message: 'Provider must be 120 characters or fewer.' })
+  provider?: string | null;
+
+  @ApiProperty({
+    required: false, nullable: true, type: String, format: 'date', example: '2026-03-31',
+    description: 'Must not be after the expiry date.',
+  })
+  @EmptyToNull()
+  @IsOptional()
+  @IsCalendarDate('Enter a valid issue date between 2000 and 2099.')
+  issueDate?: string | null;
+
+  @ApiProperty({
+    required: false, nullable: true, type: String, example: 'asha@example.com',
+    description: 'The person in charge. Must be one of the recipients.',
+  })
+  @NormalizeEmail()
+  @EmptyToNull()
+  @IsOptional()
+  @IsEmail({}, { message: 'Choose the responsible person from the reminder emails.' })
+  responsibleEmail?: string | null;
+
+  @ApiProperty({ required: false, nullable: true, type: Number, example: 2000, description: 'Expected cost in rupees.' })
+  @IsOptional()
+  @IsRupees('Renewal cost')
+  renewalCost?: number | null;
+
+  @ApiProperty({ required: false, description: 'Whether the provider renews it by itself. Reminders are still sent.' })
+  @IsOptional()
+  @IsBoolean()
+  autoRenew?: boolean;
+
+  @ApiProperty({ required: false, nullable: true, type: String, example: 'https://example.com/renew', maxLength: 2000 })
+  @EmptyToNull()
+  @IsOptional()
+  @IsUrl({ protocols: ['http', 'https'], require_protocol: true }, {
+    message: 'Enter a full renewal link, starting with https://.',
+  })
+  @MaxLength(2000, { message: 'Renewal link must be 2000 characters or fewer.' })
+  renewalUrl?: string | null;
 }

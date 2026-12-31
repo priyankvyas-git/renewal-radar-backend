@@ -3,6 +3,7 @@ import { ApiBearerAuth } from '@nestjs/swagger';
 import { AuthGuard } from '../auth/auth.guard';
 import { ProjectUserGuard } from '../auth/project-user.guard';
 import type { ProjectUserRequest } from '../auth/project-user.guard';
+import { RenewRecordDto } from './dto/renew-record.dto';
 import { SaveRecordDto } from './dto/save-record.dto';
 import { SetRecordStatusDto } from './dto/set-record-status.dto';
 import { RecordsService } from './records.service';
@@ -52,6 +53,13 @@ export class RecordsController {
   @Patch('records/:id/status')
   setStatus(@Req() { user }: ProjectUserRequest, @Id() id: string, @Body() dto: SetRecordStatusDto) {
     return this.records.setStatus(user.project.id, user.id, id, dto.isActive);
+  }
+
+  /** Moves the expiry date forward, and keeps the previous one with what was paid. */
+  @Post('records/:id/renew')
+  @HttpCode(HttpStatus.OK)
+  renew(@Req() { user }: ProjectUserRequest, @Id() id: string, @Body() dto: RenewRecordDto) {
+    return this.records.renew(user.project.id, user.id, id, dto);
   }
 
   /** Emails a reminder to the record's recipients straight away. */

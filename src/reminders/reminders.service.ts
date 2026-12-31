@@ -4,7 +4,7 @@ import type { Prisma } from '../generated/prisma/client';
 import { UpdateReminderSettingsDto } from './dto/update-reminder-settings.dto';
 
 export interface ReminderSettingsView {
-  /** Largest first, such as 15, 7, 1. A reminder is also always due on the expiry day itself. */
+  /** No longer used to send reminders or to add records, because each record has its own days. */
   daysBefore: number[];
   remindAfterExpiry: boolean;
   /** India time, such as "09:30". The expiry-day reminder is always sent at 00:00 instead. */
@@ -51,12 +51,12 @@ export class RemindersService {
           reminderTime: new Date(`1970-01-01T${dto.reminderTime}:00Z`),
         },
       });
-      await tx.reminderDay.deleteMany({ where: { projectId } });
-      await tx.reminderDay.createMany({
-        data: [...new Set(dto.daysBefore)].map((daysBefore) => ({
-          projectId, daysBefore, createdBy: userId, updatedBy: userId,
-        })),
-      });
+      if (dto.daysBefore) {
+        await tx.reminderDay.deleteMany({ where: { projectId } });
+        await tx.reminderDay.createMany({
+          data: dto.daysBefore.map((daysBefore) => ({ projectId, daysBefore, createdBy: userId, updatedBy: userId })),
+        });
+      }
     });
     return this.get(projectId);
   }

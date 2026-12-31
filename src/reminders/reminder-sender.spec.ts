@@ -27,6 +27,8 @@ let app: INestApplicationContext;
 let sender: ReminderSender;
 let db: Pool;
 let sent: { to: string; subject: string }[] = [];
+/** The text of the latest email to each address. */
+const texts = new Map<string, string>();
 let failFor = '';
 
 /** A moment in India time. */
@@ -34,19 +36,21 @@ const at = (time: string) => new Date(`${time}+05:30`);
 const sentTo = (email: string) => sent.filter((mail) => mail.to === email);
 
 async function addService(
-  { expiry, oneTime = null, afterExpiry = false, people = 1, time = '10:00' }:
-  { expiry: string; oneTime?: string | null; afterExpiry?: boolean; people?: number; time?: string },
+  { expiry, oneTime = null, afterExpiry = false, people = 1, time = '10:00', days = [15, 7, 1] }:
+  { expiry: string; oneTime?: string | null; afterExpiry?: boolean; people?: number; time?: string; days?: number[] },
 ) {
   const { rows: [project] } = await db.query(
     `INSERT INTO projects (name, remind_after_expiry, reminder_time) VALUES ('Reminder test', $1, $2) RETURNING id`, [afterExpiry, time],
   );
   projects.push(project.id);
-  await db.query(`INSERT INTO reminder_days (project_id, days_before) VALUES ($1, 15), ($1, 7), ($1, 1)`, [project.id]);
+  // The project's own days are only for new records, so this one must never cause a reminder.
+  await db.query(`INSERT INTO reminder_days (project_id, days_before) VALUES ($1, 4)`, [project.id]);
   const { rows: [record] } = await db.query(
     `INSERT INTO records (project_id, item_type_id, name, expiry_date, one_time_reminder_date)
      VALUES ($1, (SELECT id FROM item_types WHERE name = 'Domain' AND project_id IS NULL), 'acme.com', $2, $3) RETURNING id`,
     [project.id, expiry, oneTime],
   );
+  await db.query(`INSERT INTO record_reminder_days (record_id, days_before) SELECT $1, unnest($2::int[])`, [record.id, days]);
   const emails = Array.from({ length: people }, (_, i) => `p${i}-${randomUUID()}@example.com`);
   for (const email of emails) await db.query(`INSERT INTO record_recipients (record_id, email) VALUES ($1, $2)`, [record.id, email]);
   return { id: record.id as string, email: emails[0], emails };
@@ -58,9 +62,10 @@ const oneTimeDate = async (id: string) =>
 before(async () => {
   app = await NestFactory.createApplicationContext(TestModule, { logger: ['error'] });
   sender = app.get(ReminderSender);
-  app.get(MailService).send = async ([to], subject) => {
+  app.get(MailService).send = async ([to], subject, text) => {
     if (to === failFor) throw new Error('Mailbox unavailable');
     sent.push({ to, subject });
+    texts.set(to, text);
   };
   db = new Pool({ connectionString: databaseUrl });
 });
@@ -111,18 +116,22 @@ test('the expiry-day reminder goes out once at 00:00, whatever time the project 
   assert.deepEqual(sentTo(email), [{ to: email, subject: 'Reminder: acme.com expires on 16 March 2050' }]);
 });
 
-test('only the project days and the expiry day are used, unless reminders continue after expiry', async () => {
+test('only the service’s own days and the expiry day are used, unless reminders continue after expiry', async () => {
   const stops = await addService({ expiry: '2042-03-16' });
   const continues = await addService({ expiry: '2042-03-16', afterExpiry: true });
-  const daysSent = { stops: [] as string[], continues: [] as string[] };
+  const own = await addService({ expiry: '2042-03-16', days: [10, 2] });
+  const daysSent = { stops: [] as string[], continues: [] as string[], own: [] as string[] };
   for (let day = 1; day <= 18; day++) {
     const date = `2042-03-${String(day).padStart(2, '0')}`;
     sent = [];
     await sender.sendDue(at(`${date}T10:00:00`));
     if (sentTo(stops.email).length) daysSent.stops.push(date.slice(8));
+    if (sentTo(own.email).length) daysSent.own.push(date.slice(8));
     if (sentTo(continues.email).length) daysSent.continues.push(date.slice(8));
   }
-  assert.deepEqual(daysSent, { stops: ['01', '09', '15', '16'], continues: ['01', '09', '15', '16', '17', '18'] });
+  assert.deepEqual(daysSent, {
+    stops: ['01', '09', '15', '16'], continues: ['01', '09', '15', '16', '17', '18'], own: ['06', '14', '16'],
+  });
   assert.equal(sentTo(continues.email)[0].subject, 'Reminder: acme.com expired on 16 March 2042');
 });
 
@@ -189,6 +198,19 @@ test('an inactive service sends nothing until it is active again', async () => {
   await setActive(true);
   await sender.sendDue(at('2048-03-05T10:01:00'));
   assert.equal(sentTo(email).length, 1);
+});
+
+test('the email includes the provider, responsible person, renewal link and auto renewal, if they are set', async () => {
+  const plain = await addService({ expiry: '2051-03-05' });
+  const full = await addService({ expiry: '2051-03-05' });
+  await db.query(
+    `UPDATE records SET provider = 'GoDaddy', responsible_email = $2, renewal_url = 'https://example.com/renew', auto_renew = true
+     WHERE id = $1`, [full.id, full.email],
+  );
+  await sender.sendDue(at('2051-03-05T00:00:00'));
+  const details = ['Provider: GoDaddy', `Responsible person: ${full.email}`, 'Renew here: https://example.com/renew', 'Auto renewal is on.'];
+  for (const text of details) assert.ok(texts.get(full.email)!.includes(text), text);
+  for (const label of ['Provider', 'Responsible', 'Renew here', 'Auto renewal']) assert.ok(!texts.get(plain.email)!.includes(label), label);
 });
 
 test('a preview sends and records nothing, so the reminder still goes out later', async () => {

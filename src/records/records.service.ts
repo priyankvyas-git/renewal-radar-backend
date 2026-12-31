@@ -5,6 +5,7 @@ import { MailService, PartialDeliveryException } from '../mail/mail.service';
 import { indiaTime } from '../reminders/india-time';
 import { reminderEmail } from '../reminders/reminder-email';
 import { findActivity, type ActivityView } from './activity';
+import { RenewRecordDto } from './dto/renew-record.dto';
 import { SaveRecordDto } from './dto/save-record.dto';
 
 /** Dates are plain calendar dates, such as "2027-03-31". */
@@ -14,17 +15,38 @@ export interface RecordView {
   itemType: string;
   expiryDate: string;
   notes: string | null;
+  provider: string | null;
+  issueDate: string | null;
+  /** The person in charge, who is one of the recipients. */
+  responsibleEmail: string | null;
+  /** The expected cost in rupees. */
+  renewalCost: number | null;
+  /** The provider renews it by itself. Reminders are still sent. */
+  autoRenew: boolean;
+  renewalUrl: string | null;
   /** Who receives the reminders. Empty only for records added before recipients existed. */
   recipients: string[];
+  /** Days before expiry when reminders are sent, largest first. One is also always sent on the expiry day itself. */
+  daysBefore: number[];
   oneTimeReminderDate: string | null;
   /** An inactive record stays listed and can be changed, but sends no reminders. */
   isActive: boolean;
+  /** When the record was added, as a full timestamp. */
+  createdAt: string;
 }
 
 export interface RecordDetailView extends RecordView {
   lastManualReminderAt: string | null;
   /** Changes to the expiry date, newest first. */
-  history: { id: string; previousExpiryDate: string; newExpiryDate: string; changedAt: string }[];
+  history: {
+    id: string;
+    previousExpiryDate: string;
+    newExpiryDate: string;
+    changedAt: string;
+    /** In rupees. This and the invoice number are only known for "Mark as renewed". */
+    amountPaid: number | null;
+    invoiceNumber: string | null;
+  }[];
 }
 
 const recordSelect = {
@@ -32,10 +54,18 @@ const recordSelect = {
   name: true,
   expiryDate: true,
   notes: true,
+  provider: true,
+  issueDate: true,
+  responsibleEmail: true,
+  renewalCost: true,
+  autoRenew: true,
+  renewalUrl: true,
   itemType: { select: { name: true } },
   oneTimeReminderDate: true,
   isActive: true,
+  createdAt: true,
   recipients: { where: { isActive: true }, select: { email: true }, orderBy: { email: 'asc' } },
+  reminderDays: { where: { isActive: true }, select: { daysBefore: true }, orderBy: { daysBefore: 'desc' } },
 } satisfies Prisma.RecordSelect;
 
 const fromDate = (date: Date) => date.toISOString().slice(0, 10);
@@ -55,6 +85,21 @@ function checkOneTimeReminder(dto: SaveRecordDto, current?: string): Date | null
   return toDate(date);
 }
 
+function checkIssueDate(issueDate: Date | null, expiryDate: Date): Date | null {
+  if (issueDate && issueDate > expiryDate) throw new BadRequestException('The issue date can’t be after the expiry date.');
+  return issueDate;
+}
+
+function checkResponsible(dto: SaveRecordDto, current: string | null = null): string | null {
+  const email = dto.responsibleEmail;
+  // Not mentioned in the request, so it stays, unless that person no longer receives the reminders.
+  if (email === undefined) return current && dto.recipients.includes(current) ? current : null;
+  if (email && !dto.recipients.includes(email)) {
+    throw new BadRequestException('Choose the responsible person from the reminder emails.');
+  }
+  return email;
+}
+
 function toRecordView(record: Prisma.RecordGetPayload<{ select: typeof recordSelect }>): RecordView {
   return {
     id: record.id,
@@ -62,9 +107,17 @@ function toRecordView(record: Prisma.RecordGetPayload<{ select: typeof recordSel
     itemType: record.itemType.name,
     expiryDate: fromDate(record.expiryDate),
     notes: record.notes,
+    provider: record.provider,
+    issueDate: record.issueDate && fromDate(record.issueDate),
+    responsibleEmail: record.responsibleEmail,
+    renewalCost: record.renewalCost && record.renewalCost.toNumber(),
+    autoRenew: record.autoRenew,
+    renewalUrl: record.renewalUrl,
     recipients: record.recipients.map(({ email }) => email),
+    daysBefore: record.reminderDays.map(({ daysBefore }) => daysBefore),
     oneTimeReminderDate: record.oneTimeReminderDate && fromDate(record.oneTimeReminderDate),
     isActive: record.isActive,
+    createdAt: record.createdAt.toISOString(),
   };
 }
 
@@ -74,6 +127,13 @@ export class RecordsService {
     private readonly prisma: PrismaService,
     private readonly mail: MailService,
   ) {}
+
+  /** For the superadmin, whose requests name the project. Refuses one that doesn't exist. */
+  async findProject(id: string): Promise<{ id: string; name: string }> {
+    const project = await this.prisma.project.findUnique({ where: { id }, select: { id: true, name: true } });
+    if (!project) throw new NotFoundException('Project not found.');
+    return project;
+  }
 
   /** The names of the built-in types and the project's own. */
   async listItemTypes(projectId: string): Promise<string[]> {
@@ -115,28 +175,42 @@ export class RecordsService {
         previousExpiryDate: fromDate(change.previousExpiryDate),
         newExpiryDate: fromDate(change.newExpiryDate),
         changedAt: change.createdAt.toISOString(),
+        amountPaid: change.amountPaid && change.amountPaid.toNumber(),
+        invoiceNumber: change.invoiceNumber,
       })),
     };
   }
 
   async create(projectId: string, userId: string, dto: SaveRecordDto): Promise<RecordDetailView> {
     const oneTimeReminderDate = checkOneTimeReminder(dto);
-    const { id } = await this.prisma.$transaction(async (tx) =>
-      tx.record.create({
+    const expiryDate = toDate(dto.expiryDate);
+    const issueDate = checkIssueDate(dto.issueDate ? toDate(dto.issueDate) : null, expiryDate);
+    const responsibleEmail = checkResponsible(dto);
+    const { daysBefore } = dto;
+    if (!daysBefore) throw new BadRequestException('Choose at least one reminder day.');
+    const { id } = await this.prisma.$transaction(async (tx) => {
+      return tx.record.create({
         data: {
           projectId,
           itemTypeId: await this.findOrAddItemType(tx, projectId, userId, dto.itemType),
           name: dto.name,
-          expiryDate: toDate(dto.expiryDate),
+          expiryDate,
           notes: dto.notes,
+          provider: dto.provider,
+          issueDate,
+          responsibleEmail,
+          renewalCost: dto.renewalCost,
+          autoRenew: dto.autoRenew,
+          renewalUrl: dto.renewalUrl,
           oneTimeReminderDate,
           recipients: { create: dto.recipients.map((email) => ({ email, createdBy: userId, updatedBy: userId })) },
+          reminderDays: { create: daysBefore.map((days) => ({ daysBefore: days, createdBy: userId, updatedBy: userId })) },
           createdBy: userId,
           updatedBy: userId,
         },
         select: { id: true },
-      }),
-    );
+      });
+    });
     return this.get(projectId, id);
   }
 
@@ -147,7 +221,7 @@ export class RecordsService {
       await tx.$queryRaw`SELECT id FROM records WHERE id = ${id}::uuid AND project_id = ${projectId}::uuid FOR UPDATE`;
       const record = await tx.record.findUnique({
         where: { id, projectId },
-        select: { expiryDate: true, oneTimeReminderDate: true },
+        select: { expiryDate: true, oneTimeReminderDate: true, issueDate: true, responsibleEmail: true },
       });
       if (!record) throw new NotFoundException('Service not found.');
 
@@ -156,6 +230,10 @@ export class RecordsService {
         dto,
         record.oneTimeReminderDate ? fromDate(record.oneTimeReminderDate) : undefined,
       );
+      const issueDate = checkIssueDate(
+        dto.issueDate === undefined ? record.issueDate : dto.issueDate ? toDate(dto.issueDate) : null,
+        expiryDate,
+      );
       await tx.record.update({
         where: { id },
         data: {
@@ -163,6 +241,12 @@ export class RecordsService {
           name: dto.name,
           expiryDate,
           notes: dto.notes,
+          provider: dto.provider,
+          issueDate,
+          responsibleEmail: checkResponsible(dto, record.responsibleEmail),
+          renewalCost: dto.renewalCost,
+          autoRenew: dto.autoRenew,
+          renewalUrl: dto.renewalUrl,
           oneTimeReminderDate,
           updatedBy: userId,
         },
@@ -172,6 +256,14 @@ export class RecordsService {
         data: dto.recipients.map((email) => ({ recordId: id, email, createdBy: userId, updatedBy: userId })),
         skipDuplicates: true,
       });
+      // Not mentioned in the request, so they stay.
+      if (dto.daysBefore) {
+        await tx.recordReminderDay.deleteMany({ where: { recordId: id, daysBefore: { notIn: dto.daysBefore } } });
+        await tx.recordReminderDay.createMany({
+          data: dto.daysBefore.map((daysBefore) => ({ recordId: id, daysBefore, createdBy: userId, updatedBy: userId })),
+          skipDuplicates: true,
+        });
+      }
       if (record.expiryDate.getTime() !== expiryDate.getTime()) {
         await tx.expiryHistory.create({
           data: {
@@ -183,6 +275,44 @@ export class RecordsService {
           },
         });
       }
+    });
+    return this.get(projectId, id);
+  }
+
+  /**
+   * Moves the expiry date forward and keeps what was paid with the previous date. A one-time reminder that was still
+   * waiting was about the previous date, so it is cleared.
+   */
+  async renew(projectId: string, userId: string, id: string, dto: RenewRecordDto): Promise<RecordDetailView> {
+    await this.prisma.$transaction(async (tx) => {
+      // Locked, so a double click can't renew twice: the second one no longer moves the date forward.
+      await tx.$queryRaw`SELECT id FROM records WHERE id = ${id}::uuid AND project_id = ${projectId}::uuid FOR UPDATE`;
+      const record = await tx.record.findUnique({
+        where: { id, projectId },
+        select: { expiryDate: true, issueDate: true },
+      });
+      if (!record) throw new NotFoundException('Service not found.');
+
+      const expiryDate = toDate(dto.expiryDate);
+      if (expiryDate <= record.expiryDate) {
+        throw new BadRequestException('The new expiry date must be after the current one.');
+      }
+      const issueDate = checkIssueDate(dto.issueDate ? toDate(dto.issueDate) : record.issueDate, expiryDate);
+      await tx.record.update({
+        where: { id },
+        data: { expiryDate, issueDate, oneTimeReminderDate: null, updatedBy: userId },
+      });
+      await tx.expiryHistory.create({
+        data: {
+          recordId: id,
+          previousExpiryDate: record.expiryDate,
+          newExpiryDate: expiryDate,
+          amountPaid: dto.amountPaid,
+          invoiceNumber: dto.invoiceNumber,
+          createdBy: userId,
+          updatedBy: userId,
+        },
+      });
     });
     return this.get(projectId, id);
   }
