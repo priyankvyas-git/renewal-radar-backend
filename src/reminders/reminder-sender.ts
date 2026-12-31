@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { MailService } from '../mail/mail.service';
-import { indiaTime, SEND_HOUR } from './india-time';
+import { indiaTime } from './india-time';
 import { reminderEmail } from './reminder-email';
 
 const MAX_ATTEMPTS = 5;
@@ -31,12 +31,11 @@ export class ReminderSender {
     private readonly mail: MailService,
   ) {}
 
-  /** Sends everything due today that has not been sent yet. Safe to call as often as you like. */
+  /** Sends everything due by now that has not been sent yet. Safe to call as often as you like. */
   async sendDue(now = new Date()): Promise<void> {
-    const { date: today, hour } = indiaTime(now);
-    if (hour < SEND_HOUR) return;
+    const { date: today, time } = indiaTime(now);
 
-    for (const reminder of await this.findDue(today, now)) {
+    for (const reminder of await this.findDue(today, time, now)) {
       try {
         await this.send(reminder, today, now);
       } catch (error) {
@@ -49,9 +48,8 @@ export class ReminderSender {
 
   /** Prints what `sendDue` would send. Records nothing, so the reminders are still sent once email is set up. */
   async previewDue(now = new Date()): Promise<void> {
-    const { date: today, hour } = indiaTime(now);
-    if (hour < SEND_HOUR) return;
-    for (const reminder of await this.findDue(today, now)) {
+    const { date: today, time } = indiaTime(now);
+    for (const reminder of await this.findDue(today, time, now)) {
       const key = `${reminder.recordId} ${reminder.email} ${reminder.reminderDate}`;
       if (this.previewed.has(key)) continue;
       this.previewed.add(key);
@@ -60,10 +58,11 @@ export class ReminderSender {
   }
 
   /**
-   * A one-time date stays due until it is sent, even on a later day. Its log keeps the original date, and a one-time
-   * date that falls on a regular reminder day gives one email, not two.
+   * The expiry-day reminder is due from 00:00, and the others from the time the project chose. A one-time date stays due
+   * until it is sent, even on a later day. Its log keeps the original date, and a one-time date that falls on a
+   * regular reminder day gives one email, not two.
    */
-  private findDue(today: string, now: Date): Promise<DueReminder[]> {
+  private findDue(today: string, time: string, now: Date): Promise<DueReminder[]> {
     const retryBefore = new Date(now.getTime() - RETRY_WAIT_MS).toISOString();
     return this.prisma.$queryRaw<DueReminder[]>`
       SELECT r.id AS "recordId", r.name, t.name AS "itemType", p.name AS "projectName",
@@ -75,13 +74,17 @@ export class ReminderSender {
       CROSS JOIN LATERAL (
         SELECT ${today}::date AS reminder_date
         WHERE r.expiry_date = ${today}::date
-          OR (r.expiry_date < ${today}::date AND p.remind_after_expiry)
-          OR EXISTS (
-            SELECT 1 FROM reminder_days d
-            WHERE d.project_id = p.id AND d.is_active AND d.days_before = r.expiry_date - ${today}::date
-          )
+          OR (p.reminder_time <= ${time}::time AND (
+            (r.expiry_date < ${today}::date AND p.remind_after_expiry)
+            OR EXISTS (
+              SELECT 1 FROM reminder_days d
+              WHERE d.project_id = p.id AND d.is_active AND d.days_before = r.expiry_date - ${today}::date
+            )
+          ))
         UNION
-        SELECT r.one_time_reminder_date WHERE r.one_time_reminder_date <= ${today}::date
+        SELECT r.one_time_reminder_date
+        WHERE r.one_time_reminder_date < ${today}::date
+          OR (r.one_time_reminder_date = ${today}::date AND p.reminder_time <= ${time}::time)
       ) due
       WHERE r.is_active AND NOT EXISTS (
         SELECT 1 FROM reminder_logs l

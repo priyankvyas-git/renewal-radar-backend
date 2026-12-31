@@ -76,7 +76,7 @@ test('project users and visitors are refused on every route, even for their own 
     ['POST', 'projects', { projectName: 'Hijacked', name: 'Hijacked', email: `hijacked@${domain}`, password: PASSWORD }],
     ['GET', `projects/${projectId}`],
     ['PATCH', `projects/${projectId}`, { name: 'Hijacked' }],
-    ['PATCH', `projects/${projectId}/reminder-settings`, { daysBefore: [2], remindAfterExpiry: true }],
+    ['PATCH', `projects/${projectId}/reminder-settings`, { daysBefore: [2], remindAfterExpiry: true, reminderTime: '09:30' }],
     ['PATCH', `projects/${projectId}/users/${userId}`, { name: 'Hijacked', email: `hijacked@${domain}` }],
   ];
   for (const [method, path, body] of routes) {
@@ -137,11 +137,11 @@ test("the superadmin can change one project's reminder settings", async () => {
   const a = await signup('reminders-a');
   const b = await signup('reminders-b');
   const path = `projects/${a.projectId}/reminder-settings`;
-  const defaults = { daysBefore: [15, 7, 1], remindAfterExpiry: false };
-  const changed = { daysBefore: [30, 3], remindAfterExpiry: true };
+  const defaults = { daysBefore: [15, 7, 1], remindAfterExpiry: false, reminderTime: '10:00' };
+  const changed = { daysBefore: [30, 3], remindAfterExpiry: true, reminderTime: '09:30' };
   assert.deepEqual((await call('GET', `projects/${a.projectId}`, admin.token)).body.reminderSettings, defaults);
 
-  const { status, body } = await call('PATCH', path, admin.token, { daysBefore: [3, 30, 3], remindAfterExpiry: true });
+  const { status, body } = await call('PATCH', path, admin.token, { daysBefore: [3, 30, 3], remindAfterExpiry: true, reminderTime: '09:30' });
   assert.equal(status, 200);
   assert.deepEqual(body.reminderSettings, changed);
   assert.deepEqual((await call('GET', 'reminder-settings', a.token)).body, changed);

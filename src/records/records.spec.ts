@@ -317,14 +317,21 @@ test('a reminder can be sent on demand to the record\'s own recipients, once a m
 test('a project starts with default reminder days and can change only its own', async () => {
   const a = await signup('days-a');
   const b = await signup('days-b');
-  const defaults = { daysBefore: [15, 7, 1], remindAfterExpiry: false };
+  const defaults = { daysBefore: [15, 7, 1], remindAfterExpiry: false, reminderTime: '10:00' };
   assert.deepEqual((await call('GET', 'reminder-settings', a.token)).body, defaults);
-  const saved = await call('PATCH', 'reminder-settings', a.token, { daysBefore: [3, 30, 3], remindAfterExpiry: true });
-  assert.deepEqual([saved.status, saved.body], [200, { daysBefore: [30, 3], remindAfterExpiry: true }]);
+  const saved = await call('PATCH', 'reminder-settings', a.token, { daysBefore: [3, 30, 3], remindAfterExpiry: true, reminderTime: '09:30' });
+  assert.deepEqual([saved.status, saved.body], [200, { daysBefore: [30, 3], remindAfterExpiry: true, reminderTime: '09:30' }]);
   assert.deepEqual((await call('GET', 'reminder-settings', b.token)).body, defaults);
   for (const daysBefore of [[], [0], [366], [1.5], [null], 'x', undefined]) {
-    const { status } = await call('PATCH', 'reminder-settings', a.token, { daysBefore, remindAfterExpiry: false });
+    const { status } = await call('PATCH', 'reminder-settings', a.token, { daysBefore, remindAfterExpiry: false, reminderTime: '10:00' });
     assert.equal(status, 400, JSON.stringify(daysBefore));
+  }
+  for (const [reminderTime, expected] of [
+    ['00:00', 200], ['23:00', 200], ['23:01', 400], ['24:00', 400], ['9:30', 400], ['', 400], [null, 400], [undefined, 400],
+  ] as const) {
+    const { status, body } = await call('PATCH', 'reminder-settings', a.token, { daysBefore: [1], remindAfterExpiry: false, reminderTime });
+    assert.equal(status, expected, String(reminderTime));
+    if (status === 200) assert.equal(body.reminderTime, reminderTime);
   }
   assert.equal((await call('GET', 'reminder-settings')).status, 401);
 });

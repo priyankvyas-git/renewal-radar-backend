@@ -34,11 +34,11 @@ const at = (time: string) => new Date(`${time}+05:30`);
 const sentTo = (email: string) => sent.filter((mail) => mail.to === email);
 
 async function addService(
-  { expiry, oneTime = null, afterExpiry = false, people = 1 }:
-  { expiry: string; oneTime?: string | null; afterExpiry?: boolean; people?: number },
+  { expiry, oneTime = null, afterExpiry = false, people = 1, time = '10:00' }:
+  { expiry: string; oneTime?: string | null; afterExpiry?: boolean; people?: number; time?: string },
 ) {
   const { rows: [project] } = await db.query(
-    `INSERT INTO projects (name, remind_after_expiry) VALUES ('Reminder test', $1) RETURNING id`, [afterExpiry],
+    `INSERT INTO projects (name, remind_after_expiry, reminder_time) VALUES ('Reminder test', $1, $2) RETURNING id`, [afterExpiry, time],
   );
   projects.push(project.id);
   await db.query(`INSERT INTO reminder_days (project_id, days_before) VALUES ($1, 15), ($1, 7), ($1, 1)`, [project.id]);
@@ -71,7 +71,7 @@ after(async () => {
   await app?.close();
 });
 
-test('reminders wait until 10:00 in India, then go out once to each person', async () => {
+test('reminders wait until the project’s time in India, then go out once to each person', async () => {
   const { emails } = await addService({ expiry: '2041-03-16', people: 2 });
   await sender.sendDue(at('2041-03-01T09:59:59'));
   assert.equal(sent.length, 0);
@@ -81,6 +81,34 @@ test('reminders wait until 10:00 in India, then go out once to each person', asy
   for (const email of emails) {
     assert.deepEqual(sentTo(email), [{ to: email, subject: 'Reminder: acme.com expires on 16 March 2041' }]);
   }
+});
+
+test('each project gets its reminders at its own time, before and after expiry', async () => {
+  const early = await addService({ expiry: '2049-03-16', time: '09:15', afterExpiry: true });
+  const late = await addService({ expiry: '2049-03-16', time: '18:30', afterExpiry: true });
+  const oneTime = await addService({ expiry: '2049-06-30', oneTime: '2049-03-15', time: '18:30' });
+  const counts = () => [early, late, oneTime].map(({ email }) => sentTo(email).length);
+  for (const date of ['2049-03-15', '2049-03-17']) {
+    const extra = date === '2049-03-15' ? 0 : 1;
+    sent = [];
+    await sender.sendDue(at(`${date}T09:14:59`));
+    assert.deepEqual(counts(), [0, 0, 0]);
+    await sender.sendDue(at(`${date}T09:15:00`));
+    assert.deepEqual(counts(), [1, 0, 0]);
+    await sender.sendDue(at(`${date}T18:29:59`));
+    assert.deepEqual(counts(), [1, 0, 0]);
+    await sender.sendDue(at(`${date}T18:30:00`));
+    assert.deepEqual(counts(), [1, 1, 1 - extra]);
+  }
+});
+
+test('the expiry-day reminder goes out once at 00:00, whatever time the project chose', async () => {
+  const { email } = await addService({ expiry: '2050-03-16', time: '18:30' });
+  await sender.sendDue(at('2050-03-15T23:59:59'));
+  sent = [];
+  await sender.sendDue(at('2050-03-16T00:00:00'));
+  await sender.sendDue(at('2050-03-16T18:30:00'));
+  assert.deepEqual(sentTo(email), [{ to: email, subject: 'Reminder: acme.com expires on 16 March 2050' }]);
 });
 
 test('only the project days and the expiry day are used, unless reminders continue after expiry', async () => {
@@ -101,7 +129,7 @@ test('only the project days and the expiry day are used, unless reminders contin
 test('a one-time reminder is sent once and its date is cleared, also when the worker was off that day', async () => {
   const onDay = await addService({ expiry: '2043-06-30', oneTime: '2043-03-05' });
   const late = await addService({ expiry: '2043-06-30', oneTime: '2043-03-03' });
-  const alsoRegular = await addService({ expiry: '2043-03-06', oneTime: '2043-03-05' });
+  const alsoRegular = await addService({ expiry: '2043-03-12', oneTime: '2043-03-05' });
   const future = await addService({ expiry: '2043-06-30', oneTime: '2043-03-20' });
   await sender.sendDue(at('2043-03-05T10:00:00'));
   await sender.sendDue(at('2043-03-06T09:00:00'));

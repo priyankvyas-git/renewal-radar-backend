@@ -4,10 +4,9 @@ import { NestFactory } from '@nestjs/core';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DatabaseModule } from './database/database.module';
 import { MailModule } from './mail/mail.module';
-import { SEND_HOUR } from './reminders/india-time';
 import { ReminderSender } from './reminders/reminder-sender';
 
-/** Checking often means that a restart, or a service added after the send hour, is picked up the same day. */
+/** Checking often means that a restart, or a service added after its reminder time, is picked up the same day. */
 const CHECK_EVERY_MS = 60_000;
 
 @Module({
@@ -32,7 +31,7 @@ async function runWorker() {
       if (process.env.NODE_ENV === 'production') throw new Error(`${missing}, so no reminders can be sent.`);
       logger.warn(`${missing}. Preview only: reminders are printed here and NOT emailed.`);
     }
-    logger.log(`Running. Reminders go out from ${SEND_HOUR}:00 India time.`);
+    logger.log('Running. Reminders go out at each project’s chosen time, and at 00:00 India time on the expiry day.');
     while (!stop.signal.aborted) {
       // For example, the database may be unavailable for a moment. The next check tries again.
       await (canSend ? sender.sendDue() : sender.previewDue()).catch((error) => logger.error('Could not check for reminders', error));

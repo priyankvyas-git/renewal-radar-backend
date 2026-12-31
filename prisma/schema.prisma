@@ -17,6 +17,8 @@ model Project {
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   /// Sends a reminder every day after expiry when true.
   remindAfterExpiry Boolean       @default(false) @map("remind_after_expiry")
+  /// When reminders are sent, in India time, except on the expiry day (always 00:00). The migration limits it to 23:00.
+  reminderTime      DateTime      @default(dbgenerated("'10:00:00'::time without time zone")) @map("reminder_time") @db.Time(0)
   users             User[]
   itemTypes         ItemType[]
   records           Record[]
