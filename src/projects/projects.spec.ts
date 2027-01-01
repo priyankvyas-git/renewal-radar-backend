@@ -11,7 +11,7 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl) throw new Error('Set TEST_DATABASE_URL to an empty test database before running the tests.');
 process.env.DATABASE_URL = databaseUrl;
 
-const PASSWORD = 'correct horse battery';
+const PASSWORD = 'Correct horse battery 1!';
 const domain = `${randomUUID()}.example.com`;
 const service = { name: 'example.com', itemType: 'Domain', expiryDate: '2099-03-31', recipients: ['asha@example.com'], daysBefore: [7] };
 let app: INestApplication;
@@ -103,8 +103,12 @@ test('the overview adds up every project, and lists what expires soonest and wha
   const b = await signup('overview-b');
   const today = Date.now() + 5.5 * 60 * 60 * 1000;
   const day = (days: number) => new Date(today + days * 86_400_000).toISOString().slice(0, 10);
-  const add = async (token: string, name: string, expiryDate: string) =>
-    (await call('POST', 'records', token, { name, itemType: 'Domain', expiryDate, recipients: ['asha@example.com'], daysBefore: [7] })).body.id;
+  const add = async (token: string, name: string, expiryDate: string) => {
+    const { id } = (await call('POST', 'records', token, { ...service, name })).body;
+    // Set directly, because the API refuses a new expiry date that is past or soon.
+    await db.query('UPDATE records SET expiry_date = $2 WHERE id = $1', [id, expiryDate]);
+    return id as string;
+  };
   const oldest = await add(a.token, 'Oldest', '2000-01-01');
   await add(b.token, 'Next', '2000-01-02');
   for (const days of [0, 30, 31]) await add(b.token, `In ${days}`, day(days));
@@ -177,6 +181,28 @@ test('the superadmin can rename a project', async () => {
   assert.equal((await call('GET', 'auth/me', token)).body.project.name, 'New name');
   assert.equal((await call('PATCH', `projects/${projectId}`, admin.token, { name: ' ' })).status, 400);
   assert.equal((await call('PATCH', `projects/${projectId}`, admin.token, {})).status, 400);
+});
+
+test('two projects cannot have the same name, ignoring case', async () => {
+  const name = `Unique ${randomUUID()}`;
+  const input = (user: string, projectName: string) => ({ projectName, name: user, email: `${user}@${domain}`, password: PASSWORD });
+  const first = await call('POST', 'projects', admin.token, input('name-a', name));
+  assert.equal(first.status, 201);
+
+  const again = ` ${name.toUpperCase().replace(' ', '   ')} `;
+  const created = await call('POST', 'projects', admin.token, input('name-b', again));
+  assert.equal(created.status, 409);
+  assert.ok(JSON.stringify(created.body).includes('A project with this name already exists.'));
+  assert.equal((await call('POST', 'auth/signup', undefined, input('name-b', again))).status, 409);
+  const other = await signup('name-other');
+  assert.equal((await call('PATCH', `projects/${other.projectId}`, admin.token, { name: again })).status, 409);
+
+  // A project can keep its own name, or change only its case.
+  assert.equal((await call('PATCH', `projects/${first.body.id}`, admin.token, { name: again })).status, 200);
+
+  const race = `Race ${randomUUID()}`;
+  const results = await Promise.all(['race-a', 'race-b', 'race-c'].map((user) => call('POST', 'projects', admin.token, input(user, race))));
+  assert.deepEqual(results.map(({ status }) => status).sort(), [201, 409, 409]);
 });
 
 test('the superadmin can change an account, which then logs in with the new email', async () => {

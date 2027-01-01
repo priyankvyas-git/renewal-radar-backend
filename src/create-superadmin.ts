@@ -2,7 +2,9 @@ import 'reflect-metadata';
 import { isEmail } from 'class-validator';
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
+import { HAS_LETTER, tidySpaces } from './auth/dto/name-rules';
 import { hashPassword } from './auth/password';
+import { newPasswordError } from './auth/password-rules';
 import { createAdapter } from './database/create-adapter';
 import { isUniqueViolation } from './database/unique-violation';
 import { PrismaClient } from './generated/prisma/client';
@@ -26,7 +28,7 @@ async function createSuperadmin() {
     return ((await lines.next()).value as string | undefined) ?? '';
   };
 
-  const name = (await ask('Name: ')).trim();
+  const name = tidySpaces(await ask('Name: '));
   const email = (await ask('Email: ')).trim().toLowerCase();
   hidden = true;
   const password = await ask('Password (at least 8 characters, not shown): ');
@@ -34,9 +36,12 @@ async function createSuperadmin() {
   terminal.close();
   process.stdout.write('\n');
 
-  if (name.length < 2 || name.length > 120) throw new Error('Name must be between 2 and 120 characters.');
+  if (name.length < 2 || name.length > 80) throw new Error('Name must be between 2 and 80 characters.');
+  if (!HAS_LETTER.test(name)) throw new Error('Name must contain at least one letter.');
   if (!isEmail(email)) throw new Error('Enter a valid email address.');
-  if (password.length < 8 || password.length > 128) throw new Error('Password must be between 8 and 128 characters.');
+  if (email.length > 100) throw new Error('Email must be 100 characters or fewer.');
+  const passwordError = newPasswordError(password);
+  if (passwordError) throw new Error(passwordError);
 
   const prisma = new PrismaClient({ adapter: createAdapter(url) });
   try {

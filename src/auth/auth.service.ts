@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { PrismaService } from '../database/prisma.service';
 import { isUniqueViolation } from '../database/unique-violation';
 import type { Prisma } from '../generated/prisma/client';
+import { claimProjectName } from '../projects/claim-project-name';
 import { DEFAULT_REMINDER_DAYS } from '../reminders/default-reminder-days';
 import { accountUserSelect, type AccountUser, type UserRole } from '../users/account-user';
 import { ChangePasswordDto } from './dto/change-password.dto';
@@ -64,6 +65,7 @@ export class AuthService {
     const passwordHash = await hashPassword(dto.password);
     try {
       return await this.prisma.$transaction(async (tx) => {
+        await claimProjectName(tx, dto.projectName);
         const user = await tx.user.create({
           data: {
             name: dto.name,
@@ -120,6 +122,9 @@ export class AuthService {
       throw new BadRequestException('Your current password is incorrect.');
     }
     this.throttle.reset(attempts);
+    if (dto.newPassword === dto.currentPassword) {
+      throw new BadRequestException('Your new password must be different from your current one.');
+    }
     const newHash = await hashPassword(dto.newPassword);
     await this.prisma.$transaction([
       this.prisma.user.update({ where: { id: user.id }, data: { passwordHash: newHash } }),

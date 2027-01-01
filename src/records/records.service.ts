@@ -6,6 +6,7 @@ import { indiaTime } from '../reminders/india-time';
 import { reminderEmail } from '../reminders/reminder-email';
 import { fromTime, toTime } from '../reminders/reminder-time';
 import { findActivity, type ActivityView } from './activity';
+import { claimRecordName } from './claim-record-name';
 import { RenewRecordDto } from './dto/renew-record.dto';
 import { SaveRecordDto } from './dto/save-record.dto';
 
@@ -80,6 +81,20 @@ const toDate = (date: string) => new Date(`${date}T00:00:00Z`);
 
 /** How long to wait between two "Send now" emails for the same record. */
 const RESEND_WAIT_MS = 60_000;
+
+/** How far ahead a new expiry date has to be. The web app uses the same number. */
+const MIN_EXPIRY_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** An unchanged date may be sooner or past, so that it doesn't block other changes. */
+function checkExpiryDate(date: string, current?: Date): Date {
+  const expiryDate = toDate(date);
+  const earliest = toDate(indiaTime(new Date()).date).getTime() + MIN_EXPIRY_DAYS * DAY_MS;
+  if (expiryDate.getTime() !== current?.getTime() && expiryDate.getTime() < earliest) {
+    throw new BadRequestException(`The expiry date must be at least ${MIN_EXPIRY_DAYS} days from today.`);
+  }
+  return expiryDate;
+}
 
 /** An unchanged date may be in the past, so that it doesn't block other changes. */
 function checkOneTimeReminder(dto: SaveRecordDto, current?: string): Date | null {
@@ -192,12 +207,14 @@ export class RecordsService {
 
   async create(projectId: string, userId: string, dto: SaveRecordDto): Promise<RecordDetailView> {
     const oneTimeReminderDate = checkOneTimeReminder(dto);
-    const expiryDate = toDate(dto.expiryDate);
+    const expiryDate = checkExpiryDate(dto.expiryDate);
     const issueDate = checkIssueDate(dto.issueDate ? toDate(dto.issueDate) : null, expiryDate);
     const responsibleEmail = checkResponsible(dto);
     // Left out for a draft, whose details are saved before its reminder is set.
     const daysBefore = dto.daysBefore ?? [];
     const { id } = await this.prisma.$transaction(async (tx) => {
+      const itemTypeId = await this.findOrAddItemType(tx, projectId, userId, dto.itemType);
+      await claimRecordName(tx, projectId, itemTypeId, dto.name);
       const defaults = await tx.project.findUniqueOrThrow({
         where: { id: projectId },
         select: { reminderTime: true, remindAfterExpiry: true },
@@ -205,7 +222,7 @@ export class RecordsService {
       return tx.record.create({
         data: {
           projectId,
-          itemTypeId: await this.findOrAddItemType(tx, projectId, userId, dto.itemType),
+          itemTypeId,
           name: dto.name,
           expiryDate,
           notes: dto.notes,
@@ -236,11 +253,17 @@ export class RecordsService {
       await tx.$queryRaw`SELECT id FROM records WHERE id = ${id}::uuid AND project_id = ${projectId}::uuid FOR UPDATE`;
       const record = await tx.record.findUnique({
         where: { id, projectId },
-        select: { expiryDate: true, oneTimeReminderDate: true, issueDate: true, responsibleEmail: true },
+        select: { name: true, itemTypeId: true, expiryDate: true, oneTimeReminderDate: true, issueDate: true, responsibleEmail: true },
       });
       if (!record) throw new NotFoundException('Service not found.');
 
-      const expiryDate = toDate(dto.expiryDate);
+      const itemTypeId = await this.findOrAddItemType(tx, projectId, userId, dto.itemType);
+      // Only a new name or type is checked, so that records which already shared both can still be changed.
+      if (dto.name.toLowerCase() !== record.name.toLowerCase() || itemTypeId !== record.itemTypeId) {
+        await claimRecordName(tx, projectId, itemTypeId, dto.name, id);
+      }
+
+      const expiryDate = checkExpiryDate(dto.expiryDate, record.expiryDate);
       const oneTimeReminderDate = checkOneTimeReminder(
         dto,
         record.oneTimeReminderDate ? fromDate(record.oneTimeReminderDate) : undefined,
@@ -252,7 +275,7 @@ export class RecordsService {
       await tx.record.update({
         where: { id },
         data: {
-          itemTypeId: await this.findOrAddItemType(tx, projectId, userId, dto.itemType),
+          itemTypeId,
           name: dto.name,
           expiryDate,
           notes: dto.notes,
@@ -311,10 +334,10 @@ export class RecordsService {
       });
       if (!record) throw new NotFoundException('Service not found.');
 
-      const expiryDate = toDate(dto.expiryDate);
-      if (expiryDate <= record.expiryDate) {
+      if (toDate(dto.expiryDate) <= record.expiryDate) {
         throw new BadRequestException('The new expiry date must be after the current one.');
       }
+      const expiryDate = checkExpiryDate(dto.expiryDate);
       const issueDate = checkIssueDate(dto.issueDate ? toDate(dto.issueDate) : record.issueDate, expiryDate);
       await tx.record.update({
         where: { id },

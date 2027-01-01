@@ -1,42 +1,39 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
 import {
-  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEmail, IsOptional, IsString, IsUrl, Length, MaxLength,
+  ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEmail, IsOptional, IsString, IsUrl, MaxLength,
   ValidateIf,
 } from 'class-validator';
-import { NormalizeEmail, Trim } from '../../auth/dto/transforms';
+import { IsItemName } from '../../auth/dto/name-rules';
+import { NormalizeEmail } from '../../auth/dto/transforms';
 import { IsReminderDays } from '../../reminders/dto/reminder-days';
 import { IsReminderTime } from '../../reminders/dto/reminder-time';
 import { EmptyToNull, IsCalendarDate, IsRupees } from './fields';
 
 /** Used both to add a record and to change one. */
 export class SaveRecordDto {
-  @ApiProperty({ example: 'example.com', minLength: 2, maxLength: 200 })
-  @Trim()
-  @IsString()
-  @Length(2, 200, { message: 'Name must be between 2 and 200 characters.' })
+  @ApiProperty({ example: 'example.com', minLength: 2, maxLength: 100 })
+  @IsItemName('Name', 100)
   name: string;
 
   @ApiProperty({
     example: 'Domain',
     minLength: 2,
-    maxLength: 80,
+    maxLength: 50,
     description: 'The name of a type. A name the project does not have yet is added to its types.',
   })
-  @Trim()
-  @IsString()
-  @Length(2, 80, { message: 'Type must be between 2 and 80 characters.' })
+  @IsItemName('Type', 50)
   itemType: string;
 
-  @ApiProperty({ example: '2027-03-31', format: 'date' })
+  @ApiProperty({ example: '2027-03-31', format: 'date', description: 'At least 7 days from today, unless a change leaves it as it is.' })
   @IsCalendarDate('Enter a valid expiry date between 2000 and 2099.')
   expiryDate: string;
 
-  @ApiProperty({ required: false, nullable: true, type: String, maxLength: 2000, description: 'Empty clears the notes.' })
+  @ApiProperty({ required: false, nullable: true, type: String, maxLength: 500, description: 'Empty clears the notes.' })
   @EmptyToNull()
   @IsOptional()
   @IsString()
-  @MaxLength(2000, { message: 'Notes must be 2000 characters or fewer.' })
+  @MaxLength(500, { message: 'Notes must be 500 characters or fewer.' })
   notes?: string | null;
 
   @ApiProperty({ example: ['asha@example.com'], type: [String], description: 'Who receives the reminders.' })
@@ -49,7 +46,7 @@ export class SaveRecordDto {
   @ArrayMinSize(1, { message: 'Enter at least one reminder email.' })
   @ArrayMaxSize(10, { message: 'Enter 10 reminder emails or fewer.' })
   @IsEmail({}, { each: true, message: 'Enter valid reminder emails, separated by commas.' })
-  @MaxLength(254, { each: true })
+  @MaxLength(100, { each: true, message: 'Each reminder email must be 100 characters or fewer.' })
   recipients: string[];
 
   @ApiProperty({
@@ -90,11 +87,11 @@ export class SaveRecordDto {
   @IsCalendarDate('Enter a valid date for the other reminder.')
   oneTimeReminderDate?: string | null;
 
-  @ApiProperty({ required: false, nullable: true, type: String, example: "Let's Encrypt", maxLength: 120 })
+  @ApiProperty({ required: false, nullable: true, type: String, example: "Let's Encrypt", maxLength: 80 })
   @EmptyToNull()
   @IsOptional()
   @IsString()
-  @MaxLength(120, { message: 'Provider must be 120 characters or fewer.' })
+  @MaxLength(80, { message: 'Provider must be 80 characters or fewer.' })
   provider?: string | null;
 
   @ApiProperty({
@@ -126,12 +123,12 @@ export class SaveRecordDto {
   @IsBoolean()
   autoRenew?: boolean;
 
-  @ApiProperty({ required: false, nullable: true, type: String, example: 'https://example.com/renew', maxLength: 2000 })
+  @ApiProperty({ required: false, nullable: true, type: String, example: 'https://example.com/renew', maxLength: 500 })
   @EmptyToNull()
   @IsOptional()
   @IsUrl({ protocols: ['http', 'https'], require_protocol: true }, {
     message: 'Enter a full renewal link, starting with https://.',
   })
-  @MaxLength(2000, { message: 'Renewal link must be 2000 characters or fewer.' })
+  @MaxLength(500, { message: 'Renewal link must be 500 characters or fewer.' })
   renewalUrl?: string | null;
 }

@@ -13,6 +13,7 @@ import {
   toReminderSettingsView,
   type ReminderSettingsView,
 } from '../reminders/reminders.service';
+import { claimProjectName } from './claim-project-name';
 import { UpdateProjectUserDto } from './dto/update-project-user.dto';
 import { UpdateProjectDto } from './dto/update-project.dto';
 
@@ -155,7 +156,10 @@ export class ProjectsService {
   }
 
   async update(id: string, { name }: UpdateProjectDto): Promise<ProjectView> {
-    await this.prisma.project.updateMany({ where: { id }, data: { name } });
+    await this.prisma.$transaction(async (tx) => {
+      await claimProjectName(tx, name, id);
+      await tx.project.updateMany({ where: { id }, data: { name } });
+    });
     return this.get(id);
   }
 

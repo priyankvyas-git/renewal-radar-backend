@@ -11,7 +11,7 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl) throw new Error('Set TEST_DATABASE_URL to an empty test database before running the tests.');
 process.env.DATABASE_URL = databaseUrl;
 
-const PASSWORD = 'correct horse battery';
+const PASSWORD = 'Correct horse battery 1!';
 const domain = `${randomUUID()}.example.com`;
 let app: INestApplication;
 let db: Pool;
@@ -78,7 +78,17 @@ test('a duplicate email is refused, ignoring case, and leaves no orphan project'
 });
 
 test('invalid signup input is refused, and a role cannot be chosen', async () => {
-  assert.equal((await signup('short', { password: 'short' })).status, 400);
+  for (const password of ['Sh0rt!', 'no uppercase 1!', 'NO LOWERCASE 1!', 'No number!', 'No special 1', `Aa1!${'x'.repeat(61)}`]) {
+    assert.equal((await signup('weak', { password })).status, 400, password);
+  }
+  for (const change of [{ name: '12345' }, { name: '@@@' }, { projectName: '---' }]) {
+    assert.equal((await signup('symbols', change)).status, 400, JSON.stringify(change));
+  }
+  const tidy = await signup('tidy', { name: ' नेहा   Parmar ', projectName: ` 365   ${domain} ` });
+  assert.deepEqual([tidy.status, tidy.body.user.name, tidy.body.user.project.name], [201, 'नेहा Parmar', `365 ${domain}`]);
+  for (const change of [{ projectName: 'x'.repeat(81) }, { name: 'x'.repeat(81) }, { email: `${'x'.repeat(60)}@${domain}` }]) {
+    assert.equal((await signup('long', change)).status, 400, JSON.stringify(change));
+  }
   assert.equal((await signup('mail', { email: 'not-an-email' })).status, 400);
   assert.equal((await signup('blank', { projectName: '   ' })).status, 400);
   assert.equal((await signup('sneaky', { role: 'superadmin' })).body.user.role, 'project_user');
@@ -121,7 +131,7 @@ test('repeated login attempts on one email are blocked, even when sent in parall
 
 test('changing the password needs the current one, and ends only the other sessions', async () => {
   const email = `change@${domain}`;
-  const newPassword = 'a different password';
+  const newPassword = 'A different password 2#';
   const current = (await signup('change')).body.token;
   const other = (await call('POST', 'login', { email, password: PASSWORD })).body.token;
   const change = (body: object, token?: string) => call('POST', 'change-password', body, token);
@@ -129,6 +139,10 @@ test('changing the password needs the current one, and ends only the other sessi
   assert.equal((await change({ currentPassword: PASSWORD, newPassword })).status, 401);
   assert.equal((await change({ currentPassword: 'wrong password', newPassword }, current)).status, 400);
   assert.equal((await change({ currentPassword: PASSWORD, newPassword: 'short' }, current)).status, 400);
+  assert.equal((await change({ currentPassword: PASSWORD, newPassword: 'a weak password' }, current)).status, 400);
+  const same = await change({ currentPassword: PASSWORD, newPassword: PASSWORD }, current);
+  assert.equal(same.status, 400);
+  assert.ok(JSON.stringify(same.body).includes('must be different'));
   assert.equal((await call('GET', 'me', undefined, other)).status, 200);
 
   const changed = await change({ currentPassword: PASSWORD, newPassword }, current);

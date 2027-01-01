@@ -1,28 +1,25 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEmail, IsString, Length, MaxLength } from 'class-validator';
-import { NormalizeEmail, Trim } from './transforms';
+import { IsEmail, MaxLength } from 'class-validator';
+import { IsNewPassword } from '../password-rules';
+import { IsItemName, IsPersonName } from './name-rules';
+import { NormalizeEmail } from './transforms';
 
 export class SignupDto {
-  @ApiProperty({ example: 'Acme Website', minLength: 2, maxLength: 120 })
-  @Trim()
-  @IsString()
-  @Length(2, 120, { message: 'Project name must be between 2 and 120 characters.' })
+  @ApiProperty({ example: 'Acme Website', minLength: 2, maxLength: 80 })
+  @IsItemName('Project name', 80)
   projectName: string;
 
-  @ApiProperty({ example: 'Asha Patel', minLength: 2, maxLength: 120 })
-  @Trim()
-  @IsString()
-  @Length(2, 120, { message: 'Name must be between 2 and 120 characters.' })
+  @ApiProperty({ example: 'Asha Patel', minLength: 2, maxLength: 80 })
+  @IsPersonName()
   name: string;
 
   @ApiProperty({ example: 'asha@example.com', format: 'email' })
   @NormalizeEmail()
   @IsEmail({}, { message: 'Enter a valid email address.' })
-  @MaxLength(254)
+  @MaxLength(100, { message: 'Email must be 100 characters or fewer.' })
   email: string;
 
-  @ApiProperty({ example: 'a-long-password', format: 'password', minLength: 8, maxLength: 128 })
-  @IsString()
-  @Length(8, 128, { message: 'Password must be between 8 and 128 characters.' })
+  @ApiProperty({ example: 'A-long-passw0rd', format: 'password', minLength: 8, maxLength: 64 })
+  @IsNewPassword('Password')
   password: string;
 }
