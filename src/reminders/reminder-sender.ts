@@ -62,7 +62,7 @@ export class ReminderSender {
   }
 
   /**
-   * The expiry-day reminder is due from 00:00, and the others from the time the project chose. A one-time date stays due
+   * The expiry-day reminder is due from 00:00, and the others from the record's own time. A one-time date stays due
    * until it is sent, even on a later day. Its log keeps the original date, and a one-time date that falls on a
    * regular reminder day gives one email, not two.
    */
@@ -79,8 +79,8 @@ export class ReminderSender {
       CROSS JOIN LATERAL (
         SELECT ${today}::date AS reminder_date
         WHERE r.expiry_date = ${today}::date
-          OR (p.reminder_time <= ${time}::time AND (
-            (r.expiry_date < ${today}::date AND p.remind_after_expiry)
+          OR (r.reminder_time <= ${time}::time AND (
+            (r.expiry_date < ${today}::date AND r.remind_after_expiry)
             OR EXISTS (
               SELECT 1 FROM record_reminder_days d
               WHERE d.record_id = r.id AND d.is_active AND d.days_before = r.expiry_date - ${today}::date
@@ -89,7 +89,7 @@ export class ReminderSender {
         UNION
         SELECT r.one_time_reminder_date
         WHERE r.one_time_reminder_date < ${today}::date
-          OR (r.one_time_reminder_date = ${today}::date AND p.reminder_time <= ${time}::time)
+          OR (r.one_time_reminder_date = ${today}::date AND r.reminder_time <= ${time}::time)
       ) due
       WHERE r.is_active AND NOT EXISTS (
         SELECT 1 FROM reminder_logs l

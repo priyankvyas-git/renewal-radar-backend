@@ -6,6 +6,7 @@ import {
 } from 'class-validator';
 import { NormalizeEmail, Trim } from '../../auth/dto/transforms';
 import { IsReminderDays } from '../../reminders/dto/reminder-days';
+import { IsReminderTime } from '../../reminders/dto/reminder-time';
 import { EmptyToNull, IsCalendarDate, IsRupees } from './fields';
 
 /** Used both to add a record and to change one. */
@@ -53,12 +54,28 @@ export class SaveRecordDto {
 
   @ApiProperty({
     required: false, example: [15, 7, 1], type: [Number],
-    description: 'Days before expiry to send reminders. Required for a new record. If left out of a change, they stay as they are.',
+    description: 'Days before expiry to send reminders. A new record without them is a draft. If left out of a change, they stay as they are.',
   })
   // Unlike IsOptional, this refuses null.
   @ValidateIf((_, value) => value !== undefined)
   @IsReminderDays()
   daysBefore?: number[];
+
+  @ApiProperty({
+    required: false, example: '10:00',
+    description: 'India time, from 00:00 to 23:00. The expiry-day reminder is always sent at 00:00 instead. If left out, a new record starts with its project’s, and a change leaves it as it is.',
+  })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsReminderTime()
+  reminderTime?: string;
+
+  @ApiProperty({
+    required: false,
+    description: 'Whether to send a reminder every day after expiry. If left out, it works as for the reminder time.',
+  })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  remindAfterExpiry?: boolean;
 
   @ApiProperty({
     required: false,

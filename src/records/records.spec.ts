@@ -65,7 +65,7 @@ test('a project user can add a record, and it is listed by soonest expiry', asyn
   assert.equal(status, 201);
   const { id, createdAt, ...rest } = body;
   assert.deepEqual(rest, {
-    ...input, ...noDetails, notes: 'Auto-renew off', oneTimeReminderDate: null, isActive: true, lastManualReminderAt: null, history: [],
+    ...input, ...noDetails, reminderTime: '10:00', remindAfterExpiry: false, notes: 'Auto-renew off', oneTimeReminderDate: null, isActive: true, lastManualReminderAt: null, history: [],
   });
   assert.ok(Math.abs(Date.now() - Date.parse(createdAt)) < 60_000);
 
@@ -199,7 +199,7 @@ test('each record has its own recipients, which can be changed', async () => {
   assert.deepEqual((await call('GET', `records/${b.id}`, token)).body.recipients, ['other@example.com']);
 });
 
-test('each record has its own reminder days, and must be given some when it is added', async () => {
+test('each record has its own reminder days, which can be chosen after it is added', async () => {
   const { token, userId } = await signup('record-days');
   const add = async (change = {}) => (await call('POST', 'records', token, { ...input, ...change })).body;
   const days = async (id: string) => (await call('GET', `records/${id}`, token)).body.daysBefore;
@@ -209,8 +209,11 @@ test('each record has its own reminder days, and must be given some when it is a
 
   await call('PATCH', 'reminder-settings', token, { daysBefore: [30], remindAfterExpiry: false, reminderTime: '10:00' });
   assert.deepEqual([await days(own.id), await days(standard.id)], [[45, 2], [15, 7, 1]]);
-  const missing = await call('POST', 'records', token, { ...input, daysBefore: undefined });
-  assert.deepEqual([missing.status, missing.body.message], [400, 'Choose at least one reminder day.']);
+  const draft = await call('POST', 'records', token, { ...input, daysBefore: undefined });
+  assert.deepEqual([draft.status, draft.body.daysBefore], [201, []]);
+  const finished = await call('PATCH', `records/${draft.body.id}`, token, { ...input, daysBefore: [7] });
+  assert.deepEqual([finished.status, finished.body.daysBefore], [200, [7]]);
+  assert.equal((await call('POST', 'records', token, { ...input, daysBefore: [] })).status, 400);
 
   const save = (change: object) => call('PATCH', `records/${own.id}`, token, { ...input, ...change });
   assert.deepEqual((await save({ daysBefore: [2, 5, 90] })).body.daysBefore, [90, 5, 2]);
@@ -220,6 +223,28 @@ test('each record has its own reminder days, and must be given some when it is a
   assert.deepEqual(await days(standard.id), [15, 7, 1]);
   const { rows } = await db.query(`SELECT DISTINCT created_by FROM record_reminder_days WHERE record_id = $1`, [own.id]);
   assert.deepEqual(rows, [{ created_by: userId }]);
+});
+
+test('each record has its own reminder time and after-expiry reminders, starting with its project’s', async () => {
+  const { token } = await signup('record-time');
+  const add = async (change = {}) => (await call('POST', 'records', token, { ...input, ...change })).body;
+  const pick = ({ reminderTime, remindAfterExpiry }: any) => [reminderTime, remindAfterExpiry];
+  const first = await add();
+  assert.deepEqual(pick(first), ['10:00', false]);
+  await call('PATCH', 'reminder-settings', token, { remindAfterExpiry: true, reminderTime: '09:30' });
+  const second = await add();
+  assert.deepEqual(pick(second), ['09:30', true]);
+  assert.deepEqual(pick(await add({ reminderTime: '00:00', remindAfterExpiry: false })), ['00:00', false]);
+
+  const save = (change: object) => call('PATCH', `records/${first.id}`, token, { ...input, ...change });
+  assert.deepEqual(pick((await save({ reminderTime: '18:45', remindAfterExpiry: true })).body), ['18:45', true]);
+  assert.deepEqual(pick((await save({ name: 'Renamed' })).body), ['18:45', true]);
+  assert.deepEqual(pick((await save({ remindAfterExpiry: false })).body), ['18:45', false]);
+  assert.deepEqual(pick((await call('GET', `records/${second.id}`, token)).body), ['09:30', true]);
+  assert.deepEqual(pick((await call('GET', 'reminder-settings', token)).body), ['09:30', true]);
+  for (const change of [{ reminderTime: '23:01' }, { reminderTime: '' }, { reminderTime: null }, { remindAfterExpiry: null }, { remindAfterExpiry: 'yes' }]) {
+    assert.equal((await save(change)).status, 400, JSON.stringify(change));
+  }
 });
 
 test('a one-time reminder date can be set and cleared, and does not block other changes once it has passed', async () => {

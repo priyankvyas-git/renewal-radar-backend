@@ -15,9 +15,9 @@ model Project {
   id                String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name              String        @db.VarChar(120)
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
-  /// Sends a reminder every day after expiry when true.
+  /// This and the reminder time are only what a new record starts with. Each record has its own.
   remindAfterExpiry Boolean       @default(false) @map("remind_after_expiry")
-  /// When reminders are sent, in India time, except on the expiry day (always 00:00). The migration limits it to 23:00.
+  /// In India time. The migration limits it to 23:00.
   reminderTime      DateTime      @default(dbgenerated("'10:00:00'::time without time zone")) @map("reminder_time") @db.Time(0)
   users             User[]
   itemTypes         ItemType[]
@@ -119,6 +119,10 @@ model Record {
   recipients           RecordRecipient[]
   reminderDays         RecordReminderDay[]
   reminderLogs         ReminderLog[]
+  /// Sends a reminder every day after expiry when true.
+  remindAfterExpiry    Boolean             @default(false) @map("remind_after_expiry")
+  /// When reminders are sent, in India time, except on the expiry day (always 00:00). The migration limits it to 23:00.
+  reminderTime         DateTime            @default(dbgenerated("'10:00:00'::time without time zone")) @map("reminder_time") @db.Time(0)
   /// An extra reminder, sent once on this date and then cleared. The migration checks that it is before expiry.
   oneTimeReminderDate  DateTime?           @map("one_time_reminder_date") @db.Date
   /// When someone last used "Send now".

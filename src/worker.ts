@@ -31,7 +31,7 @@ async function runWorker() {
       if (process.env.NODE_ENV === 'production') throw new Error(`${missing}, so no reminders can be sent.`);
       logger.warn(`${missing}. Preview only: reminders are printed here and NOT emailed.`);
     }
-    logger.log('Running. Reminders go out at each project’s chosen time, and at 00:00 India time on the expiry day.');
+    logger.log('Running. Reminders go out at each service’s own time, and at 00:00 India time on the expiry day.');
     while (!stop.signal.aborted) {
       // For example, the database may be unavailable for a moment. The next check tries again.
       await (canSend ? sender.sendDue() : sender.previewDue()).catch((error) => logger.error('Could not check for reminders', error));

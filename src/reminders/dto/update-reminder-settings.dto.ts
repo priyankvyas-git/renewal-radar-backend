@@ -1,7 +1,9 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsBoolean, Matches, ValidateIf } from 'class-validator';
+import { IsBoolean, ValidateIf } from 'class-validator';
 import { IsReminderDays } from './reminder-days';
+import { IsReminderTime } from './reminder-time';
 
+/** What a new record starts with. Records that already exist keep their own. */
 export class UpdateReminderSettingsDto {
   @ApiProperty({
     required: false, example: [15, 7, 1], type: [Number],
@@ -19,6 +21,6 @@ export class UpdateReminderSettingsDto {
     example: '10:00',
     description: 'India time, from 00:00 to 23:00. The expiry-day reminder is always sent at 00:00 instead.',
   })
-  @Matches(/^(([01]\d|2[0-2]):[0-5]\d|23:00)$/, { message: 'Choose a reminder time from 12:00 am to 11:00 pm.' })
+  @IsReminderTime()
   reminderTime: string;
 }

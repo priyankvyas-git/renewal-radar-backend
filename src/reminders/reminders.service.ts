@@ -2,9 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import type { Prisma } from '../generated/prisma/client';
 import { UpdateReminderSettingsDto } from './dto/update-reminder-settings.dto';
+import { fromTime, toTime } from './reminder-time';
 
+/** What a new record starts with. Each record then has its own. */
 export interface ReminderSettingsView {
-  /** No longer used to send reminders or to add records, because each record has its own days. */
+  /** No longer used, not even for new records. */
   daysBefore: number[];
   remindAfterExpiry: boolean;
   /** India time, such as "09:30". The expiry-day reminder is always sent at 00:00 instead. */
@@ -24,7 +26,7 @@ export function toReminderSettingsView(
   return {
     daysBefore: project.reminderDays.map((day) => day.daysBefore),
     remindAfterExpiry: project.remindAfterExpiry,
-    reminderTime: project.reminderTime.toISOString().slice(11, 16),
+    reminderTime: fromTime(project.reminderTime),
   };
 }
 
@@ -47,8 +49,7 @@ export class RemindersService {
         where: { id: projectId },
         data: {
           remindAfterExpiry: dto.remindAfterExpiry,
-          // Prisma represents a time as that time on 1 January 1970.
-          reminderTime: new Date(`1970-01-01T${dto.reminderTime}:00Z`),
+          reminderTime: toTime(dto.reminderTime),
         },
       });
       if (dto.daysBefore) {

@@ -4,6 +4,7 @@ import type { Prisma } from '../generated/prisma/client';
 import { MailService, PartialDeliveryException } from '../mail/mail.service';
 import { indiaTime } from '../reminders/india-time';
 import { reminderEmail } from '../reminders/reminder-email';
+import { fromTime, toTime } from '../reminders/reminder-time';
 import { findActivity, type ActivityView } from './activity';
 import { RenewRecordDto } from './dto/renew-record.dto';
 import { SaveRecordDto } from './dto/save-record.dto';
@@ -28,6 +29,10 @@ export interface RecordView {
   recipients: string[];
   /** Days before expiry when reminders are sent, largest first. One is also always sent on the expiry day itself. */
   daysBefore: number[];
+  /** India time, such as "09:30". The expiry-day reminder is always sent at 00:00 instead. */
+  reminderTime: string;
+  /** Whether a reminder is sent every day after expiry. */
+  remindAfterExpiry: boolean;
   oneTimeReminderDate: string | null;
   /** An inactive record stays listed and can be changed, but sends no reminders. */
   isActive: boolean;
@@ -61,6 +66,8 @@ const recordSelect = {
   autoRenew: true,
   renewalUrl: true,
   itemType: { select: { name: true } },
+  reminderTime: true,
+  remindAfterExpiry: true,
   oneTimeReminderDate: true,
   isActive: true,
   createdAt: true,
@@ -115,6 +122,8 @@ function toRecordView(record: Prisma.RecordGetPayload<{ select: typeof recordSel
     renewalUrl: record.renewalUrl,
     recipients: record.recipients.map(({ email }) => email),
     daysBefore: record.reminderDays.map(({ daysBefore }) => daysBefore),
+    reminderTime: fromTime(record.reminderTime),
+    remindAfterExpiry: record.remindAfterExpiry,
     oneTimeReminderDate: record.oneTimeReminderDate && fromDate(record.oneTimeReminderDate),
     isActive: record.isActive,
     createdAt: record.createdAt.toISOString(),
@@ -186,9 +195,13 @@ export class RecordsService {
     const expiryDate = toDate(dto.expiryDate);
     const issueDate = checkIssueDate(dto.issueDate ? toDate(dto.issueDate) : null, expiryDate);
     const responsibleEmail = checkResponsible(dto);
-    const { daysBefore } = dto;
-    if (!daysBefore) throw new BadRequestException('Choose at least one reminder day.');
+    // Left out for a draft, whose details are saved before its reminder is set.
+    const daysBefore = dto.daysBefore ?? [];
     const { id } = await this.prisma.$transaction(async (tx) => {
+      const defaults = await tx.project.findUniqueOrThrow({
+        where: { id: projectId },
+        select: { reminderTime: true, remindAfterExpiry: true },
+      });
       return tx.record.create({
         data: {
           projectId,
@@ -202,6 +215,8 @@ export class RecordsService {
           renewalCost: dto.renewalCost,
           autoRenew: dto.autoRenew,
           renewalUrl: dto.renewalUrl,
+          reminderTime: dto.reminderTime === undefined ? defaults.reminderTime : toTime(dto.reminderTime),
+          remindAfterExpiry: dto.remindAfterExpiry ?? defaults.remindAfterExpiry,
           oneTimeReminderDate,
           recipients: { create: dto.recipients.map((email) => ({ email, createdBy: userId, updatedBy: userId })) },
           reminderDays: { create: daysBefore.map((days) => ({ daysBefore: days, createdBy: userId, updatedBy: userId })) },
@@ -247,6 +262,9 @@ export class RecordsService {
           renewalCost: dto.renewalCost,
           autoRenew: dto.autoRenew,
           renewalUrl: dto.renewalUrl,
+          // Prisma leaves out what is undefined, so these stay if the request doesn't mention them.
+          reminderTime: dto.reminderTime === undefined ? undefined : toTime(dto.reminderTime),
+          remindAfterExpiry: dto.remindAfterExpiry,
           oneTimeReminderDate,
           updatedBy: userId,
         },

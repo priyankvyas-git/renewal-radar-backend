@@ -40,15 +40,15 @@ async function addService(
   { expiry: string; oneTime?: string | null; afterExpiry?: boolean; people?: number; time?: string; days?: number[] },
 ) {
   const { rows: [project] } = await db.query(
-    `INSERT INTO projects (name, remind_after_expiry, reminder_time) VALUES ('Reminder test', $1, $2) RETURNING id`, [afterExpiry, time],
+    `INSERT INTO projects (name, remind_after_expiry, reminder_time) VALUES ('Reminder test', $1, '00:01') RETURNING id`, [!afterExpiry],
   );
   projects.push(project.id);
-  // The project's own days are only for new records, so this one must never cause a reminder.
+  // The project's own settings are only for new records, so none of them may affect when a reminder is sent.
   await db.query(`INSERT INTO reminder_days (project_id, days_before) VALUES ($1, 4)`, [project.id]);
   const { rows: [record] } = await db.query(
-    `INSERT INTO records (project_id, item_type_id, name, expiry_date, one_time_reminder_date)
-     VALUES ($1, (SELECT id FROM item_types WHERE name = 'Domain' AND project_id IS NULL), 'acme.com', $2, $3) RETURNING id`,
-    [project.id, expiry, oneTime],
+    `INSERT INTO records (project_id, item_type_id, name, expiry_date, one_time_reminder_date, remind_after_expiry, reminder_time)
+     VALUES ($1, (SELECT id FROM item_types WHERE name = 'Domain' AND project_id IS NULL), 'acme.com', $2, $3, $4, $5) RETURNING id`,
+    [project.id, expiry, oneTime, afterExpiry, time],
   );
   await db.query(`INSERT INTO record_reminder_days (record_id, days_before) SELECT $1, unnest($2::int[])`, [record.id, days]);
   const emails = Array.from({ length: people }, (_, i) => `p${i}-${randomUUID()}@example.com`);
@@ -76,7 +76,7 @@ after(async () => {
   await app?.close();
 });
 
-test('reminders wait until the project’s time in India, then go out once to each person', async () => {
+test('reminders wait until the service’s time in India, then go out once to each person', async () => {
   const { emails } = await addService({ expiry: '2041-03-16', people: 2 });
   await sender.sendDue(at('2041-03-01T09:59:59'));
   assert.equal(sent.length, 0);
@@ -88,7 +88,7 @@ test('reminders wait until the project’s time in India, then go out once to ea
   }
 });
 
-test('each project gets its reminders at its own time, before and after expiry', async () => {
+test('each service gets its reminders at its own time, before and after expiry', async () => {
   const early = await addService({ expiry: '2049-03-16', time: '09:15', afterExpiry: true });
   const late = await addService({ expiry: '2049-03-16', time: '18:30', afterExpiry: true });
   const oneTime = await addService({ expiry: '2049-06-30', oneTime: '2049-03-15', time: '18:30' });
@@ -107,7 +107,7 @@ test('each project gets its reminders at its own time, before and after expiry',
   }
 });
 
-test('the expiry-day reminder goes out once at 00:00, whatever time the project chose', async () => {
+test('the expiry-day reminder goes out once at 00:00, whatever time the service has', async () => {
   const { email } = await addService({ expiry: '2050-03-16', time: '18:30' });
   await sender.sendDue(at('2050-03-15T23:59:59'));
   sent = [];
